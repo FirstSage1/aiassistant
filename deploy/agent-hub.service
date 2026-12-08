@@ -1,0 +1,19 @@
+[Unit]
+Description=AI-assistant agent hub (api.aiassistan.ru)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/agent-hub
+EnvironmentFile=/opt/agent-hub/.env
+ExecStart=/usr/bin/node /opt/agent-hub/dist-server/index.mjs
+Restart=always
+RestartSec=3
+User=agent-hub
+Group=agent-hub
+StateDirectory=agent-hub
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

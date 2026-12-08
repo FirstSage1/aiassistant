@@ -1,0 +1,15 @@
+# Деплой AI-ассистента на Amvera: один Node-процесс отдаёт и SPA, и API.
+# Документация: https://docs.amvera.ru/applications/environments/nodejs-server.html
+meta:
+  environment: node
+  toolchain:
+    name: pnpm
+    version: 22
+
+build:
+  additionalCommands: pnpm run build:web && pnpm run build:server
+
+run:
+  command: node dist-server/index.mjs
+  containerPort: 3001
+  persistenceMount: /data

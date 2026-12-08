@@ -1,0 +1,230 @@
+import { serve } from "@hono/node-server";
+import { serveStatic } from "@hono/node-server/serve-static";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { Hono, type Context } from "hono";
+import { cors } from "hono/cors";
+import { env, assertConfig, isProd } from "./env.js";
+import {
+  listAgents,
+  getAgent,
+  createAgent,
+  updateAgent,
+  deleteAgent,
+  removeAgentData,
+  ValidationError,
+  type AgentInput,
+} from "./agents.js";
+import {
+  userFromContext,
+  passwordMatches,
+  createSession,
+  setSessionCookie,
+  clearSessionCookie,
+} from "./auth.js";
+import { getHandler, getStorage, disposeAgent, flushAll, closeAll } from "./chat.js";
+
+assertConfig();
+
+const app = new Hono();
+
+const allowedOrigins = new Set(env.frontendOrigins);
+if (!isProd) allowedOrigins.add("http://localhost:5173");
+
+app.use(
+  "/api/*",
+  cors({
+    origin: (origin) => (allowedOrigins.has(origin) ? origin : undefined),
+    credentials: true,
+    allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowHeaders: ["Content-Type", "Accept", "Last-Event-ID", "X-Requested-With"],
+    exposeHeaders: ["Content-Type"],
+    maxAge: 600,
+  }),
+);
+
+app.get("/api/health", (c) => c.json({ ok: true, name: "aiassistant-agent-hub" }));
+
+// --- Вход -----------------------------------------------------------------
+
+const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function clientKey(c: Context): string {
+  return c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || c.req.header("x-real-ip") || "local";
+}
+
+function loginBlocked(key: string): boolean {
+  const entry = loginAttempts.get(key);
+  if (!entry) return false;
+  if (entry.resetAt < Date.now()) {
+    loginAttempts.delete(key);
+    return false;
+  }
+  return entry.count >= 10;
+}
+
+function registerFailedLogin(key: string): void {
+  const entry = loginAttempts.get(key);
+  if (!entry || entry.resetAt < Date.now()) {
+    loginAttempts.set(key, { count: 1, resetAt: Date.now() + 10 * 60 * 1000 });
+    return;
+  }
+  entry.count += 1;
+}
+
+app.post("/api/auth/login", async (c) => {
+  const key = clientKey(c);
+  if (loginBlocked(key)) return c.json({ error: { kind: "too_many_attempts", message: "Слишком много попыток входа. Подождите 10 минут." } }, 429);
+
+  const body = (await c.req.json().catch(() => null)) as { password?: unknown } | null;
+  const password = typeof body?.password === "string" ? body.password : "";
+  if (!passwordMatches(password)) {
+    registerFailedLogin(key);
+    return c.json({ error: { kind: "invalid_password", message: "Неверный пароль" } }, 401);
+  }
+  loginAttempts.delete(key);
+  setSessionCookie(c, createSession());
+  return c.json({ user: { id: "admin", name: "Администратор" } });
+});
+
+app.post("/api/auth/logout", (c) => {
+  clearSessionCookie(c);
+  return c.json({ ok: true });
+});
+
+app.get("/api/auth/me", (c) => {
+  const user = userFromContext(c);
+  if (!user) return c.json({ error: { kind: "unauthorized" } }, 401);
+  return c.json({ user });
+});
+
+app.use("/api/admin/*", async (c, next) => {
+  if (!userFromContext(c)) return c.json({ error: { kind: "unauthorized" } }, 401);
+  await next();
+});
+
+app.use("/api/agents/*", async (c, next) => {
+  if (!userFromContext(c)) return c.json({ error: { kind: "unauthorized" } }, 401);
+  await next();
+});
+
+// --- Агенты ---------------------------------------------------------------
+
+app.get("/api/admin/agents", (c) => c.json({ agents: listAgents() }));
+
+app.post("/api/admin/agents", async (c) => {
+  try {
+    const input = (await c.req.json()) as AgentInput;
+    const agent = createAgent(input);
+    return c.json({ agent }, 201);
+  } catch (error) {
+    if (error instanceof ValidationError) return c.json({ error: { kind: "invalid", message: error.message } }, 400);
+    throw error;
+  }
+});
+
+app.put("/api/admin/agents/:id", async (c) => {
+  const id = c.req.param("id");
+  if (!getAgent(id)) return c.json({ error: { kind: "not_found" } }, 404);
+  try {
+    const input = (await c.req.json()) as AgentInput;
+    const agent = updateAgent(id, input);
+    disposeAgent(id);
+    return c.json({ agent });
+  } catch (error) {
+    if (error instanceof ValidationError) return c.json({ error: { kind: "invalid", message: error.message } }, 400);
+    throw error;
+  }
+});
+
+app.delete("/api/admin/agents/:id", (c) => {
+  const id = c.req.param("id");
+  if (!getAgent(id)) return c.json({ error: { kind: "not_found" } }, 404);
+  disposeAgent(id);
+  deleteAgent(id);
+  removeAgentData(id);
+  return c.json({ ok: true });
+});
+
+app.get("/api/admin/usage", async (c) => {
+  const rows: unknown[] = [];
+  let totalCost = 0;
+  let totalTokens = 0;
+  for (const agent of listAgents()) {
+    const storage = getStorage(agent.id);
+    if (!storage) continue;
+    const [sums, chats] = await Promise.all([storage.sumUsage({}), storage.listChats("admin")]);
+    const costUsd = sums.reduce((sum, item) => sum + item.costUsd, 0);
+    const tokens = sums.reduce((sum, item) => sum + item.inputTokens + item.outputTokens, 0);
+    totalCost += costUsd;
+    totalTokens += tokens;
+    rows.push({
+      id: agent.id,
+      name: agent.name,
+      emoji: agent.emoji,
+      chats: chats.length,
+      costUsd,
+      tokens,
+      models: sums.map((item) => ({
+        modelId: item.modelId,
+        providerId: item.providerId,
+        costUsd: item.costUsd,
+        inputTokens: item.inputTokens,
+        outputTokens: item.outputTokens,
+      })),
+    });
+  }
+  return c.json({ agents: rows, total: { costUsd: totalCost, tokens: totalTokens } });
+});
+
+// --- Чат ------------------------------------------------------------------
+
+async function dispatchChat(c: Context): Promise<Response> {
+  const agentId = c.req.param("agentId");
+  const handler = await getHandler(agentId);
+  if (!handler) return c.json({ error: { kind: "not_found" } }, 404);
+  return handler.fetch(c.req.raw);
+}
+
+app.all("/api/agents/:agentId/chat", dispatchChat);
+app.all("/api/agents/:agentId/chat/*", dispatchChat);
+
+// --- Фронтенд -------------------------------------------------------------
+// Один процесс может отдавать и SPA (agent.aiassistan.ru), и API.
+const distDir = path.resolve(process.cwd(), "dist");
+if (existsSync(path.join(distDir, "index.html"))) {
+  app.use("/assets/*", serveStatic({ root: "./dist" }));
+  app.get("/", serveStatic({ path: "./dist/index.html" }));
+  app.get("/favicon.ico", serveStatic({ path: "./dist/favicon.ico" }));
+  console.log(`Фронтенд: раздаём ${distDir}`);
+}
+
+app.notFound((c) => c.json({ error: { kind: "not_found" } }, 404));
+
+app.onError((error, c) => {
+  console.error("[http] необработанная ошибка", error);
+  return c.json({ error: { kind: "internal", message: "Внутренняя ошибка сервера" } }, 500);
+});
+
+for (const agent of listAgents()) {
+  await getHandler(agent.id).catch((error) => console.error(`[agent ${agent.id}] не удалось подготовить`, error));
+}
+
+const server = serve({ fetch: app.fetch, port: env.port }, (info) => {
+  console.log(`AI-ассистент API: http://127.0.0.1:${info.port}`);
+  console.log(`Разрешённый источник фронтенда: ${env.frontendOrigin}`);
+});
+
+let stopping = false;
+async function shutdown(signal: string): Promise<void> {
+  if (stopping) return;
+  stopping = true;
+  console.log(`[${signal}] останавливаемся…`);
+  await flushAll();
+  closeAll();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 10_000).unref();
+}
+
+process.on("SIGINT", () => void shutdown("SIGINT"));
+process.on("SIGTERM", () => void shutdown("SIGTERM"));

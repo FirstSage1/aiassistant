@@ -1,0 +1,44 @@
+{
+  "name": "aiassistant-agent-hub",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev:server": "tsx watch server/index.ts",
+    "dev:web": "vite",
+    "build:web": "vite build",
+    "build:server": "esbuild server/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist-server/index.mjs --packages=external --resolve-extensions=.ts,.js",
+    "build": "npm run build:web && npm run build:server",
+    "start": "tsx server/index.ts",
+    "start:prod": "node dist-server/index.mjs"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.19.0",
+    "@phosphor-icons/react": "^2.1.10",
+    "@tandem/ui": "npm:@ykurilov/tandem-ui@^0.7.0",
+    "@ykurilov/agent-chat-attachments": "0.121.0",
+    "@ykurilov/agent-chat-core": "0.121.0",
+    "@ykurilov/agent-chat-memory": "0.121.0",
+    "@ykurilov/agent-chat-react": "0.121.0",
+    "@ykurilov/agent-chat-server": "0.121.0",
+    "@ykurilov/agent-chat-skin-oduvanchik": "0.121.0",
+    "@ykurilov/agent-chat-storage-sqlite": "0.121.0",
+    "@ykurilov/agent-chat-web-tools": "0.121.0",
+    "hono": "^4.9.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/node": "^24.3.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.65.2",
+    "tailwindcss": "^4.1.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0",
+    "vite": "^7.0.0"
+  }
+}
