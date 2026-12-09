@@ -3,13 +3,13 @@
 meta:
   environment: nodejs
   toolchain:
-    name: pnpm
+    name: npm
     version: 22
 
 build:
-  additionalCommands: pnpm run build:web && pnpm run build:server
+  additionalCommands: npm run build:web && npm run build:server
 
 run:
   persistenceMount: /data
-  command: node dist-server/index.mjs
+  scriptName: dist-server/index.mjs
   containerPort: 3001
