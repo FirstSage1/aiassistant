@@ -53,10 +53,47 @@ node scripts/chat-check.mjs             # логин + сообщение + ст
 
 ## Сборка и деплой
 
+### Продакшн на Amvera
+
+- Приложение: **https://agent.aiassistan.ru** (HTTPS, сертификат Amvera выпускает сам).
+- Служебный адрес: https://aiassistant-vladimir3o.mia0.amvera.tech
+- Проект Amvera: `vladimir3o / aiassistant` (регион Miami-0), репозиторий `FirstSage1/aiassistant`, ветка `main`.
+- Один процесс Node отдаёт и SPA (`dist/`), и API (`/api/*`); данные лежат в постоянном хранилище `/data`
+  (`DATA_DIR=/data`), поэтому агенты и переписка переживают пересборку и перезапуск.
+
+`amvera.yml` в корне:
+
+```yaml
+meta:
+  environment: nodejs        # именно nodejs, значение node даёт «Ошибка конфигурации»
+  toolchain:
+    name: npm                # pnpm-тулчейн Amvera падает на старте (corepack), поэтому npm
+    version: 22
+build:
+  additionalCommands: npm run build:web && npm run build:server
+run:
+  persistenceMount: /data
+  scriptName: dist-server/index.mjs   # scriptName, а не command: чистый node без обёрток
+  containerPort: 3001
+```
+
+Переменные окружения в Amvera (раздел «Переменные»): `ADMIN_PASSWORD`, `SESSION_SECRET`,
+`DEEPSEEK_API_KEY`, `DATA_DIR=/data`, `NODE_ENV=production`, `PORT=3001`,
+`FRONTEND_ORIGIN=https://aiassistant-vladimir3o.mia0.amvera.tech,https://agent.aiassistan.ru`.
+
+Деплой = `git push` в `main`: Amvera собирает проект и перезапускает контейнер.
+DNS в панели LITE.HOST (зона `aiassistan.ru`):
+
+| Тип   | Имя                    | Значение                     |
+| ----- | ---------------------- | ---------------------------- |
+| CNAME | `agent`                | `edge.mia0.amvera.tech.`     |
+| TXT   | `_amvera.agent`        | `vladimir3o-aiassistant`     |
+
+### Локальная сборка
+
 ```powershell
-$env:VITE_API_BASE = "https://api.aiassistan.ru"
 pnpm build          # dist/ (фронтенд) + dist-server/index.mjs (API)
 ```
 
-Дальше — `deploy/README.md`: A-записи, поддомен `agent` в панели cetus, установка API на VDS,
-certbot, загрузка статики через `host.cmd putdir`.
+`deploy/README.md` описывает вариант с VDS (systemd + nginx) — он больше не нужен для продакшна,
+но остаётся как запасной.
