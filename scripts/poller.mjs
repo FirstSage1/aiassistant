@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const WORK_DEADLINE_MS = 50_000;
 const startedAt = Date.now();
+let ticked = false;
 
 function log(message) {
   const stamp = new Date().toISOString().replace("T", " ").slice(0, 19);
@@ -39,7 +40,7 @@ function readConfig() {
   } catch {
     throw new Error(`нет файла настроек ${file}`);
   }
-  const parsed = JSON.parse(raw);
+  const parsed = JSON.parse(raw.replace(/^\uFEFF/, ""));
   if (!parsed.baseUrl || !parsed.key) throw new Error("в poller.config.json нужны baseUrl и key");
   return {
     baseUrl: String(parsed.baseUrl).replace(/\/+$/, ""),
@@ -183,6 +184,10 @@ async function tick(config, offsets) {
     log("мост выключен в приложении: приём идёт в приложении");
     return;
   }
+  if (!ticked) {
+    log(`тик: ботов с токеном ${bots.length}`);
+    ticked = true;
+  }
   if (bots.length === 0) return;
 
   for (const bot of bots) {
@@ -203,12 +208,15 @@ async function tick(config, offsets) {
         await deliver(config, bot, update);
         offsets[bot.agentId] = { offset: update.update_id + 1 };
         writeOffsets(config, offsets);
+        log(`${bot.agentId}: обновление ${update.update_id} передано`);
       }
     } catch (error) {
       if (error?.conflict) {
         log(`${bot.agentId}: в Telegram включён вебхук — снимаем его`);
         try {
           await telegram(config, bot.token, "deleteWebhook", { drop_pending_updates: false });
+          const info = await telegram(config, bot.token, "getWebhookInfo", {});
+          log(`${bot.agentId}: после снятия вебхук = ${JSON.stringify(info?.result?.url ?? null)}`);
         } catch (inner) {
           log(`${bot.agentId}: deleteWebhook не прошёл: ${inner.message}`);
         }
