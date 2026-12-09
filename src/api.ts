@@ -1,9 +1,15 @@
 export interface TelegramStatus {
   state: "off" | "starting" | "ready" | "error";
-  receive: "polling" | "webhook";
+  receive: "app" | "bridge" | "webhook";
   username?: string;
   botUrl?: string;
   error?: string;
+}
+
+export interface TelegramSettings {
+  mode: "app" | "bridge" | "webhook";
+  key: string;
+  publicUrl: string;
 }
 
 export interface Agent {
@@ -111,4 +117,7 @@ export const api = {
     request<{ agent: Agent }>(`/api/admin/agents/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(input) }),
   deleteAgent: (id: string) => request<{ ok: boolean }>(`/api/admin/agents/${encodeURIComponent(id)}`, { method: "DELETE" }),
   usage: () => request<UsageResponse>("/api/admin/usage"),
+  telegramSettings: () => request<TelegramSettings>("/api/admin/telegram"),
+  enableTelegramBridge: () => request<{ mode: TelegramSettings["mode"]; key: string }>("/api/admin/telegram/bridge", { method: "POST" }),
+  disableTelegramBridge: () => request<{ mode: TelegramSettings["mode"] }>("/api/admin/telegram/bridge", { method: "DELETE" }),
 };

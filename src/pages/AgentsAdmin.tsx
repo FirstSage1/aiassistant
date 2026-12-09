@@ -1,5 +1,5 @@
-import { useState } from "react";
-import type { Agent } from "../api";
+import { useEffect, useState } from "react";
+import { api, ApiError, type Agent, type TelegramSettings } from "../api";
 import { Logo } from "../components/Logo";
 import { AgentForm } from "../components/AgentForm";
 
@@ -57,6 +57,29 @@ export function AgentsAdmin({
   onLogout: () => void;
 }) {
   const [editing, setEditing] = useState<Agent | "new" | null>(null);
+  const [telegram, setTelegram] = useState<TelegramSettings | null>(null);
+  const [telegramBusy, setTelegramBusy] = useState(false);
+  const [telegramError, setTelegramError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.telegramSettings().then(setTelegram).catch(() => setTelegram(null));
+  }, []);
+
+  async function toggleBridge(enable: boolean) {
+    if (telegramBusy) return;
+    setTelegramBusy(true);
+    setTelegramError(null);
+    try {
+      if (enable) await api.enableTelegramBridge();
+      else await api.disableTelegramBridge();
+      setTelegram(await api.telegramSettings());
+      await onReload();
+    } catch (error) {
+      setTelegramError(error instanceof ApiError ? error.message : "Не удалось переключить режим Telegram");
+    } finally {
+      setTelegramBusy(false);
+    }
+  }
 
   async function handleSaved() {
     setEditing(null);
@@ -93,6 +116,35 @@ export function AgentsAdmin({
             своя переписка, память и файлы.
           </p>
         </div>
+
+        {telegram && (
+          <div className="telegram-panel">
+            <div className="telegram-panel-text">
+              <strong>Приём Telegram</strong>
+              <span>
+                {telegram.mode === "bridge"
+                  ? "cron-мост на хостинге LITE.HOST забирает сообщения и передаёт их приложению"
+                  : telegram.mode === "webhook"
+                    ? "Telegram присылает обновления вебхуком"
+                    : "приложение само опрашивает Telegram"}
+              </span>
+              {telegram.mode === "bridge" && telegram.key && (
+                <small>
+                  Ключ моста: <code>{telegram.key}</code>
+                </small>
+              )}
+            </div>
+            <button
+              className="btn btn-ghost"
+              type="button"
+              disabled={telegramBusy}
+              onClick={() => toggleBridge(telegram.mode !== "bridge")}
+            >
+              {telegramBusy ? "Переключаем…" : telegram.mode === "bridge" ? "Вернуть опрос в приложение" : "Включить cron-мост"}
+            </button>
+            {telegramError && <span className="form-error">{telegramError}</span>}
+          </div>
+        )}
 
         {agents.length === 0 ? (
           <div className="empty-state">

@@ -13,18 +13,25 @@ import { env } from "./env.js";
 import { userFromRequest } from "./auth.js";
 import { listAgents, type Agent } from "./agents.js";
 import { getAttachments, getService } from "./chat.js";
+import { telegramMode, type TelegramMode } from "./telegram-settings.js";
 
 /**
  * Мост между Telegram и агентом: у каждого агента свой бот со своим токеном.
  * Человек пишет боту — отвечает тот же агент, что и в вебе, со своей перепиской,
  * памятью и файлами (чат-хранилище агента).
+ *
+ * Режим приёма (`telegramMode()`):
+ * - `app` — приложение само опрашивает Telegram;
+ * - `bridge` — Telegram опрашивает cron-мост на хостинге (LITE.HOST) и присылает
+ *   обновления секретным адресом; вебхук в Telegram не регистрируется;
+ * - `webhook` — Telegram присылает обновления сам (нужен публичный HTTPS).
  */
 
 export type TelegramState = "off" | "starting" | "ready" | "error";
 
 export interface TelegramStatus {
   state: TelegramState;
-  receive: "polling" | "webhook";
+  receive: TelegramMode;
   /** Имя бота без @ — из ответа Telegram на getMe(). */
   username?: string;
   /** Ссылка вида https://t.me/<username>. */
@@ -43,13 +50,24 @@ const statuses = new Map<string, TelegramStatus>();
 let storePromise: Promise<ClosableMessengerStore> | null = null;
 let stopping = false;
 
-function receiveMode(): "polling" | "webhook" {
-  return env.telegramReceive;
-}
-
 /** Секрет вебхука стабилен между перезапусками: иначе Telegram отвергнет обновления. */
 function webhookSecret(agentId: string): string {
   return createHmac("sha256", env.sessionSecret).update(`telegram:${agentId}`).digest("hex").slice(0, 32);
+}
+
+/** Мост опрашивает Telegram сам: снимаем чужой вебхук, иначе getUpdates даст конфликт. */
+async function clearTelegramWebhook(token: string): Promise<void> {
+  const base = env.telegramApiBase || "https://api.telegram.org";
+  try {
+    await fetch(`${base}/bot${token}/deleteWebhook`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ drop_pending_updates: false }),
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (error) {
+    console.warn("[telegram] не удалось снять вебхук", error instanceof Error ? error.message : error);
+  }
 }
 
 function getStore(): Promise<ClosableMessengerStore> {
@@ -83,7 +101,7 @@ async function readBotUsername(token: string): Promise<{ ok: true; username: str
 }
 
 export function statusOf(agentId: string): TelegramStatus {
-  return statuses.get(agentId) ?? { state: "off", receive: receiveMode() };
+  return statuses.get(agentId) ?? { state: "off", receive: telegramMode() };
 }
 
 /** Остановить бота агента (токен убрали, агента удалили или меняют). */
@@ -106,17 +124,17 @@ export async function syncAgent(agent: Agent): Promise<void> {
   await stopAgent(agent.id);
 
   const token = agent.telegramToken.trim();
-  const receive = receiveMode();
+  const mode = telegramMode();
   if (!token) {
-    statuses.set(agent.id, { state: "off", receive });
+    statuses.set(agent.id, { state: "off", receive: mode });
     return;
   }
   if (stopping) return;
 
-  statuses.set(agent.id, { state: "starting", receive });
+  statuses.set(agent.id, { state: "starting", receive: mode });
   const info = await readBotUsername(token);
   if (!info.ok) {
-    statuses.set(agent.id, { state: "error", receive, error: info.error });
+    statuses.set(agent.id, { state: "error", receive: mode, error: info.error });
     console.error(`[telegram ${agent.id}] ${info.error}`);
     return;
   }
@@ -127,10 +145,11 @@ export async function syncAgent(agent: Agent): Promise<void> {
     if (!service) throw new Error("агент не найден");
 
     const basePath = `/api/telegram/${agent.id}`;
+    const secret = webhookSecret(agent.id);
     const bot = telegramBot({
       token,
       username: info.username,
-      receive: receive === "webhook" ? { webhook: { secret: webhookSecret(agent.id) } } : { polling: true },
+      receive: mode === "app" ? { polling: true } : { webhook: { secret } },
       ...(env.telegramApiBase ? { api: { baseUrl: env.telegramApiBase } } : {}),
     });
 
@@ -154,7 +173,11 @@ export async function syncAgent(agent: Agent): Promise<void> {
 
     await messengers.start();
 
-    if (receive === "webhook") {
+    if (mode === "bridge") {
+      // Опрос делает мост на хостинге; вебхук в Telegram не нужен и мешает.
+      await clearTelegramWebhook(token);
+    }
+    if (mode === "webhook") {
       if (!env.publicUrl) throw new Error("PUBLIC_URL не задан: некуда регистрировать вебхук");
       await bot.registerWebhook(`${env.publicUrl}${basePath}/telegram/webhook`);
     }
@@ -162,17 +185,41 @@ export async function syncAgent(agent: Agent): Promise<void> {
     bots.set(agent.id, { messengers, bot });
     statuses.set(agent.id, {
       state: "ready",
-      receive,
+      receive: mode,
       username: info.username,
       botUrl: `https://t.me/${info.username}`,
     });
-    console.log(`[telegram ${agent.id}] бот @${info.username} на связи (${receive})`);
+    console.log(`[telegram ${agent.id}] бот @${info.username} на связи (${mode})`);
   } catch (error) {
     await started?.stop().catch((stopError) => console.error(`[telegram ${agent.id}] сбой отката`, stopError));
     const message = error instanceof Error ? error.message : String(error);
-    statuses.set(agent.id, { state: "error", receive, username: info.username, error: message });
+    statuses.set(agent.id, { state: "error", receive: mode, username: info.username, error: message });
     console.error(`[telegram ${agent.id}] не удалось запустить бота`, error);
   }
+}
+
+/**
+ * Боты для cron-моста на хостинге: токены и секреты нужны только ему.
+ * Отдаётся по ключу моста, никогда — панели.
+ */
+export function listBotsForPoller(): Array<{ agentId: string; token: string; secret: string; webhookPath: string }> {
+  return listAgents()
+    .filter((agent) => agent.telegramToken.trim().length > 0)
+    .map((agent) => ({
+      agentId: agent.id,
+      token: agent.telegramToken.trim(),
+      secret: webhookSecret(agent.id),
+      webhookPath: `/api/telegram/${agent.id}/telegram/webhook`,
+    }));
+}
+
+/** Пересоздать ботов после смены режима приёма. */
+export async function restartAll(): Promise<void> {
+  stopping = false;
+  for (const agentId of [...bots.keys()]) {
+    await stopAgent(agentId);
+  }
+  await Promise.all(listAgents().map((agent) => syncAgent(agent)));
 }
 
 /** Поднять ботов всех агентов при старте сервера. */

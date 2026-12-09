@@ -197,7 +197,7 @@ async function scenario(mode) {
       DEEPSEEK_API_KEY: "mock-key",
       DEEPSEEK_BASE_URL: `http://127.0.0.1:${DEEPSEEK_PORT}`,
       TELEGRAM_API_BASE: `http://127.0.0.1:${TG_PORT}`,
-      TELEGRAM_RECEIVE: mode,
+      TELEGRAM_MODE: mode === "polling" ? "app" : "webhook",
       ...(mode === "webhook" ? { PUBLIC_URL: `http://127.0.0.1:${appPort}` } : {}),
       DATA_DIR: dataDir,
       PORT: String(appPort),
@@ -268,7 +268,7 @@ async function scenario(mode) {
     const agent = payload.agents?.[0];
     check(agent?.telegram?.state === "ready", `состояние бота: ${JSON.stringify(agent?.telegram)}`);
     check(agent?.telegram?.username === BOT_USERNAME, `имя бота: ${agent?.telegram?.username}`);
-    check(agent?.telegram?.receive === mode, `способ приёма: ${agent?.telegram?.receive}`);
+    check(agent?.telegram?.receive === (mode === "polling" ? "app" : "webhook"), `способ приёма: ${agent?.telegram?.receive}`);
 
     check(fs.existsSync(path.join(dataDir, "messengers.sqlite")), "база моста messengers.sqlite создана");
     check(fs.existsSync(path.join(dataDir, "agents", "tg-check", "chat.sqlite")), "переписка легла в хранилище агента");
@@ -294,16 +294,133 @@ async function scenario(mode) {
   return failures.length === 0;
 }
 
+async function bridgeScenario() {
+  const mock = createTelegramMock();
+  await listen(mock.server, TG_PORT);
+  mock.state.queue.push(update(10, "Привет через cron-мост"));
+
+  const appPort = 3007;
+  const dataDir = tempDataDir();
+  const child = spawn(process.execPath, ["node_modules/tsx/dist/cli.mjs", "server/index.ts"], {
+    cwd: root,
+    env: {
+      ...process.env,
+      ADMIN_PASSWORD: "test-password",
+      SESSION_SECRET: "test-session-secret-0123456789",
+      DEEPSEEK_API_KEY: "mock-key",
+      DEEPSEEK_BASE_URL: `http://127.0.0.1:${DEEPSEEK_PORT}`,
+      TELEGRAM_API_BASE: `http://127.0.0.1:${TG_PORT}`,
+      TELEGRAM_MODE: "bridge",
+      POLLER_KEY: "test-poller-key",
+      DATA_DIR: dataDir,
+      PORT: String(appPort),
+      NODE_ENV: "test",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  let logs = "";
+  child.stdout.on("data", (chunk) => (logs += chunk));
+  child.stderr.on("data", (chunk) => (logs += chunk));
+
+  const failures = [];
+  const check = (condition, message) => {
+    if (!condition) failures.push(message);
+  };
+  const base = `http://127.0.0.1:${appPort}`;
+  let poller;
+
+  try {
+    await waitFor(() => /на связи \(bridge\)/.test(logs), 45_000, "бот в режиме моста");
+
+    // Ключ моста закрывает список ботов от посторонних.
+    const denied = await fetch(`${base}/api/telegram/bots`);
+    check(denied.status === 401, `список ботов без ключа: HTTP ${denied.status}`);
+    const allowed = await fetch(`${base}/api/telegram/bots`, { headers: { "x-poller-key": "test-poller-key" } });
+    const botsPayload = await allowed.json();
+    check(allowed.status === 200, `список ботов с ключом: HTTP ${allowed.status}`);
+    check(botsPayload.bots?.length === 1, `ботов в списке: ${botsPayload.bots?.length}`);
+
+    // Мост по инструкции: cron-скрипт забирает getUpdates и передаёт в приложение.
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "tg-poller-"));
+    const configPath = path.join(configDir, "poller.config.json");
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({
+        baseUrl: base,
+        key: "test-poller-key",
+        apiBase: `http://127.0.0.1:${TG_PORT}`,
+        stateDir: configDir,
+      }),
+    );
+    poller = spawn(process.execPath, [path.join(root, "scripts/poller.mjs")], {
+      env: { ...process.env, POLLER_CONFIG: configPath },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let pollerLogs = "";
+    poller.stdout.on("data", (chunk) => (pollerLogs += chunk));
+    poller.stderr.on("data", (chunk) => (pollerLogs += chunk));
+
+    try {
+      await waitFor(() => mock.state.outbound.join("\n").includes("из Telegram-проверки"), 60_000, "ответ агента через мост");
+    } catch (error) {
+      console.log("--- журнал моста ---");
+      console.log(pollerLogs.slice(-4000));
+      throw error;
+    }
+
+    const offsets = JSON.parse(fs.readFileSync(path.join(configDir, "offsets.json"), "utf8"));
+    check(Number(offsets["tg-check"]?.offset ?? 0) > 10, `смещение обновлений: ${JSON.stringify(offsets)}`);
+    check(mock.state.outbound.some((text) => text.includes("Привет")), "ответ ушёл в Telegram через мост");
+
+    // Панель показывает включённый мост и его ключ.
+    const login = await fetch(`${base}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: "test-password" }),
+    });
+    const cookie = login.headers
+      .getSetCookie()
+      .map((item) => item.split(";")[0])
+      .join("; ");
+    const settings = await fetch(`${base}/api/admin/telegram`, { headers: { Cookie: cookie } });
+    const settingsPayload = await settings.json();
+    check(settingsPayload.mode === "bridge", `режим в панели: ${settingsPayload.mode}`);
+    check(settingsPayload.key === "test-poller-key", "ключ моста в панели");
+  } catch (error) {
+    failures.push(error instanceof Error ? error.message : String(error));
+  } finally {
+    poller?.kill();
+    child.kill();
+    mock.server.closeAllConnections?.();
+    mock.server.close();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+
+  console.log("--- bridge: ответы в Telegram ---");
+  for (const text of mock.state.outbound) console.log(JSON.stringify(text));
+  if (failures.length > 0) {
+    console.log("--- bridge: журнал сервера ---");
+    console.log(logs.slice(-6000));
+    console.error("ПРОВЕРКА (bridge) НЕ ПРОШЛА:");
+    for (const failure of failures) console.error(` - ${failure}`);
+  } else {
+    console.log("ПРОВЕРКА (bridge) ПРОШЛА: cron-мост забрал сообщение, агент ответил в Telegram");
+  }
+  return failures.length === 0;
+}
+
 await listen(deepseek, DEEPSEEK_PORT);
 
 const results = [];
 try {
   results.push(await scenario("polling"));
   results.push(await scenario("webhook"));
+  results.push(await bridgeScenario());
 } finally {
   deepseek.closeAllConnections?.();
   deepseek.close();
 }
 
 if (!results.every(Boolean)) process.exit(1);
-console.log("ВСЁ ПРОШЛО: опрос и вебхук работают");
+console.log("ВСЁ ПРОШЛО: опрос в приложении, вебхук и cron-мост работают");

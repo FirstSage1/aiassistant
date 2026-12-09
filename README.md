@@ -45,21 +45,51 @@ agent-app/
 - **Ответы** идут тем же агентом: те же инструкции, модель, поиск, память, файлы.
   Файлы принимаются, если в карточке включены «Файлы и картинки»; голосовые не подключены
   (нужен ключ Soniox — следующий шаг).
-- **Приём по умолчанию — опрос** (`getUpdates`): публичный адрес и настройка вебхука не нужны,
-  работает на Amvera и локально. Один бот — один процесс сервера.
-- **Вебхук** — `TELEGRAM_RECEIVE=webhook` и `PUBLIC_URL=https://agent.aiassistan.ru`;
-  сервер сам зовёт `setWebhook` на адрес `/api/telegram/<id агента>/telegram/webhook`
-  с секретом, стабильным между перезапусками. Входящий без секрета получает `403`.
+- **Режимы приёма** (переключаются в панели, блок «Приём Telegram»):
+  - `app` — приложение само опрашивает Telegram (`getUpdates`). По умолчанию; так работает
+    на Amvera и локально.
+  - `bridge` — опрос делает cron-скрипт `scripts/poller.mjs` на хостинге LITE.HOST
+    (там входящие вебхуки Telegram блокируются, а Passenger нет — поэтому именно cron-мост).
+    Приложение принимает обновления секретным адресом
+    `/api/telegram/<id агента>/telegram/webhook` и отвечает агентом; вебхук в Telegram
+    не регистрируется, список ботов отдаётся только по ключу моста.
+  - `webhook` — `TELEGRAM_MODE=webhook` и `PUBLIC_URL=https://agent.aiassistan.ru`;
+    сервер сам зовёт `setWebhook` с секретом, входящий без секрета получает `403`.
 - **Прокси Bot API** — `TELEGRAM_API_BASE`, если из вашей сети `api.telegram.org` недоступен.
 - Команды бота: `/start` (приветствие), `/stop` (остановить ответ). Пачка сообщений
   склеивается в один ход после 3 секунд тишины — как в вебе.
 - Если токен неверный, карточка показывает «Telegram: не запустился» с причиной;
   сервер при этом работает, остальные агенты не страдают.
 
+### Cron-мост на LITE.HOST
+
+Схема из инструкции «Телеграм-бот на Lite Host»: входящие от Telegram на shared-хостинг
+не доходят, поэтому мост сам забирает обновления и передаёт их приложению по HTTPS.
+Приложение живёт на Amvera, мост — на LITE.HOST (в `/opt/alt` есть Node 22, `flock` и cron).
+
+```bash
+# 1. Включить мост в панели (кнопка «Включить cron-мост») — панель выдаст ключ.
+# 2. На хостинге:
+mkdir -p ~/apps/telegram-poller
+#   ~/apps/telegram-poller/poller.mjs   — из scripts/poller.mjs
+#   ~/apps/telegram-poller/poller.config.json (chmod 600):
+#   { "baseUrl": "https://agent.aiassistan.ru", "key": "<ключ из панели>" }
+# 3. Cron (раз в минуту, одна копия за раз):
+crontab -e
+* * * * * /usr/bin/flock -n ~/apps/telegram-poller/poller.lock \
+  /opt/alt/alt-nodejs22/root/bin/node ~/apps/telegram-poller/poller.mjs \
+  >> ~/apps/telegram-poller/poller.log 2>&1
+```
+
+Мост хранит смещения в `offsets.json`, сначала идёт по IPv6 (на LITE.HOST IPv4 до
+`api.telegram.org` таймаутит), при конфликте снимает чужой вебхук, тексты сообщений
+в журнал не пишет. Приложение отвечает и отправляет ответ в Telegram само — через тот же
+пакет SDK, что и в режиме `app`.
+
 Проверка без настоящего бота (фальшивый Bot API и фальшивый DeepSeek):
 
 ```powershell
-node scripts/telegram-check.mjs      # опрос и вебхук: бот принял сообщение, агент ответил
+node scripts/telegram-check.mjs      # опрос, вебхук и cron-мост: бот принял сообщение, агент ответил
 node scripts/telegram-ui-check.mjs   # снимок панели: чип @бота в карточке (shot-telegram.png)
 ```
 
@@ -114,8 +144,9 @@ run:
 `FRONTEND_ORIGIN=https://aiassistant-vladimir3o.mia0.amvera.tech,https://agent.aiassistan.ru`.
 
 Для Telegram ничего добавлять не нужно: бот забирает сообщения опросом. Если нужен вебхук,
-добавьте `TELEGRAM_RECEIVE=webhook` и `PUBLIC_URL=https://agent.aiassistan.ru` — сервер сам
-зарегистрирует адрес в Telegram при старте.
+добавьте `TELEGRAM_MODE=webhook` и `PUBLIC_URL=https://agent.aiassistan.ru` — сервер сам
+зарегистрирует адрес в Telegram при старте. Для cron-моста переменные не нужны: режим
+и ключ хранятся в `DATA_DIR/telegram.json` и переключаются из панели.
 
 Деплой = `git push` в `main`: Amvera собирает проект и перезапускает контейнер.
 DNS в панели LITE.HOST (зона `aiassistan.ru`):

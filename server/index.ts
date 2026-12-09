@@ -1,6 +1,7 @@
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { existsSync } from "node:fs";
+import { timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
@@ -23,7 +24,17 @@ import {
   clearSessionCookie,
 } from "./auth.js";
 import { getHandler, getStorage, disposeAgent, flushAll, closeAll } from "./chat.js";
-import { statusOf, syncAgent, stopAgent, startAll as startTelegram, stopAll as stopTelegram, handleWebhook } from "./messengers.js";
+import {
+  statusOf,
+  syncAgent,
+  stopAgent,
+  startAll as startTelegram,
+  stopAll as stopTelegram,
+  handleWebhook,
+  listBotsForPoller,
+  restartAll as restartTelegramBots,
+} from "./messengers.js";
+import { enableBridge, disableBridge, telegramMode, pollerKey } from "./telegram-settings.js";
 
 assertConfig();
 
@@ -155,8 +166,33 @@ app.delete("/api/admin/agents/:id", async (c) => {
   return c.json({ ok: true });
 });
 
-app.get("/api/admin/usage", async (c) => {
-  const rows: unknown[] = [];
+// --- Приём Telegram: переключение режима -----------------------------------
+
+app.get("/api/admin/telegram", (c) => {
+  const mode = telegramMode();
+  return c.json({
+    mode,
+    key: mode === "bridge" ? pollerKey() : "",
+    publicUrl: env.publicUrl,
+  });
+});
+
+// Включить cron-мост: приложение перестаёт опрашивать Telegram само,
+// обновления присылает скрипт poller.mjs на хостинге по секретному адресу.
+app.post("/api/admin/telegram/bridge", async (c) => {
+  const { mode, key } = enableBridge();
+  await restartTelegramBots();
+  return c.json({ mode, key });
+});
+
+// Вернуть опрос в приложение.
+app.delete("/api/admin/telegram/bridge", async (c) => {
+  const { mode } = disableBridge();
+  await restartTelegramBots();
+  return c.json({ mode });
+});
+
+app.get("/api/admin/usage", async (c) => {  const rows: unknown[] = [];
   let totalCost = 0;
   let totalTokens = 0;
   for (const agent of listAgents()) {
@@ -199,8 +235,21 @@ app.all("/api/agents/:agentId/chat", dispatchChat);
 app.all("/api/agents/:agentId/chat/*", dispatchChat);
 
 // --- Мессенджеры ----------------------------------------------------------
-// Вебхук Telegram: /api/telegram/<agentId>/telegram/webhook (только при TELEGRAM_RECEIVE=webhook).
-// При опросе (по умолчанию) адрес просто не используется.
+// Список ботов для cron-моста на хостинге: токены отдаются только по ключу моста.
+app.get("/api/telegram/bots", (c) => {
+  if (telegramMode() !== "bridge") return c.json({ error: { kind: "not_found" } }, 404);
+  const expected = pollerKey();
+  const given = c.req.header("x-poller-key") ?? "";
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  if (!expected || a.length !== b.length || !timingSafeEqual(a, b)) {
+    return c.json({ error: { kind: "unauthorized" } }, 401);
+  }
+  return c.json({ bots: listBotsForPoller() });
+});
+
+// Приём обновлений от Telegram: /api/telegram/<agentId>/telegram/webhook.
+// В режиме bridge сюда их присылает cron-мост, в режиме webhook — сам Telegram.
 app.all("/api/telegram/:agentId/*", (c) => handleWebhook(c.req.param("agentId") ?? "", c.req.raw));
 
 // --- Фронтенд -------------------------------------------------------------

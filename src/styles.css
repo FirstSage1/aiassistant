@@ -354,6 +354,45 @@ body {
   line-height: 1.6;
 }
 
+.telegram-panel {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin: 0 0 24px;
+  padding: 14px 16px;
+  border: 1px solid var(--yk-border);
+  border-radius: 14px;
+  background: var(--yk-surface-2);
+}
+
+.telegram-panel-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-right: auto;
+}
+
+.telegram-panel-text strong {
+  font-size: 13px;
+}
+
+.telegram-panel-text span {
+  font-size: 12px;
+  color: var(--yk-muted);
+}
+
+.telegram-panel-text small {
+  font-size: 12px;
+  color: var(--yk-faint);
+}
+
+.telegram-panel-text code {
+  font-size: 12px;
+  color: var(--yk-text);
+  word-break: break-all;
+}
+
 .agent-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
