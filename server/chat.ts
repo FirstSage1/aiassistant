@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { createChatHandler } from "@ykurilov/agent-chat-server";
+import { createChatServer, type ChatHandler, type ChatServerService } from "@ykurilov/agent-chat-server";
 import { createSqliteChatStorage } from "@ykurilov/agent-chat-storage-sqlite";
 import { createLongTermMemory } from "@ykurilov/agent-chat-memory";
 import { createDeepSeekWebTools, webToolsInstructions } from "@ykurilov/agent-chat-web-tools";
@@ -15,11 +15,19 @@ const catalog = env.deepseekBaseUrl
   : standardCatalog;
 
 type Storage = ReturnType<typeof createSqliteChatStorage>;
-type Handler = ReturnType<typeof createChatHandler>;
+type Attachments = ReturnType<typeof createAttachments>;
 
 interface Runtime {
   storage: Storage;
-  handler?: Handler;
+  handler?: ChatHandler;
+  service?: ChatServerService;
+  attachments?: Attachments;
+}
+
+interface Built {
+  handler: ChatHandler;
+  service: ChatServerService;
+  attachments?: Attachments;
 }
 
 const runtimes = new Map<string, Runtime>();
@@ -33,11 +41,11 @@ function buildInstructions(agent: Agent, withWebTools: boolean): string {
   return parts.join("\n\n");
 }
 
-function buildHandler(agent: Agent, storage: Storage): Handler {
+function buildRuntime(agent: Agent, storage: Storage): Built {
   const dataDir = agentDataDir(agent.id);
   fs.mkdirSync(dataDir, { recursive: true });
 
-  const attachments = agent.attachments
+  const attachments: Attachments | undefined = agent.attachments
     ? createAttachments({
         storage: createDiskAttachmentStorage({ directory: path.join(dataDir, "files") }),
       })
@@ -54,10 +62,10 @@ function buildHandler(agent: Agent, storage: Storage): Handler {
         })
       : undefined;
 
-  return createChatHandler({
+  const { handler, service } = createChatServer({
     basePath: `/api/agents/${agent.id}/chat`,
     storage,
-    resolveUser: (request) => userFromRequest(request),
+    resolveUser: async (request) => userFromRequest(request),
     catalog,
     chatList: true,
     memory,
@@ -70,6 +78,8 @@ function buildHandler(agent: Agent, storage: Storage): Handler {
     logError: (message, error) => console.error(`[agent ${agent.id}] ${message}`, error ?? ""),
     logInfo: (message) => console.info(`[agent ${agent.id}] ${message}`),
   });
+
+  return { handler, service, attachments };
 }
 
 function ensureStorage(agent: Agent): Runtime {
@@ -83,15 +93,35 @@ function ensureStorage(agent: Agent): Runtime {
   return runtime;
 }
 
-export async function getHandler(agentId: string): Promise<Handler | null> {
+async function ensureRuntime(agentId: string): Promise<Runtime | null> {
   const agent = getAgent(agentId);
   if (!agent) return null;
   const runtime = ensureStorage(agent);
-  if (!runtime.handler) {
-    runtime.handler = buildHandler(agent, runtime.storage);
-    await runtime.handler.recoverInterruptedAnswers();
+  if (!runtime.handler || !runtime.service) {
+    const built = buildRuntime(agent, runtime.storage);
+    runtime.handler = built.handler;
+    runtime.service = built.service;
+    runtime.attachments = built.attachments;
+    await built.handler.recoverInterruptedAnswers();
   }
-  return runtime.handler;
+  return runtime;
+}
+
+export async function getHandler(agentId: string): Promise<ChatHandler | null> {
+  return (await ensureRuntime(agentId))?.handler ?? null;
+}
+
+/**
+ * Служба чата агента: тот же обработчик, что отвечает вебу, но без HTTP.
+ * Её зовёт мост мессенджеров, чтобы Telegram и веб отвечал один и тот же агент.
+ */
+export async function getService(agentId: string): Promise<ChatServerService | null> {
+  return (await ensureRuntime(agentId))?.service ?? null;
+}
+
+/** Вложения агента: через них файлы из мессенджеров попадают в тот же чат. */
+export function getAttachments(agentId: string): Attachments | undefined {
+  return runtimes.get(agentId)?.attachments;
 }
 
 export function getStorage(agentId: string): Storage | null {

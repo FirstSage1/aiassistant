@@ -23,6 +23,7 @@ import {
   clearSessionCookie,
 } from "./auth.js";
 import { getHandler, getStorage, disposeAgent, flushAll, closeAll } from "./chat.js";
+import { statusOf, syncAgent, stopAgent, startAll as startTelegram, stopAll as stopTelegram, handleWebhook } from "./messengers.js";
 
 assertConfig();
 
@@ -110,13 +111,18 @@ app.use("/api/agents/*", async (c, next) => {
 
 // --- Агенты ---------------------------------------------------------------
 
-app.get("/api/admin/agents", (c) => c.json({ agents: listAgents() }));
+function withTelegram<T extends { id: string }>(agent: T) {
+  return { ...agent, telegram: statusOf(agent.id) };
+}
+
+app.get("/api/admin/agents", (c) => c.json({ agents: listAgents().map(withTelegram) }));
 
 app.post("/api/admin/agents", async (c) => {
   try {
     const input = (await c.req.json()) as AgentInput;
     const agent = createAgent(input);
-    return c.json({ agent }, 201);
+    await syncAgent(agent);
+    return c.json({ agent: withTelegram(agent) }, 201);
   } catch (error) {
     if (error instanceof ValidationError) return c.json({ error: { kind: "invalid", message: error.message } }, 400);
     throw error;
@@ -129,17 +135,20 @@ app.put("/api/admin/agents/:id", async (c) => {
   try {
     const input = (await c.req.json()) as AgentInput;
     const agent = updateAgent(id, input);
+    await stopAgent(id);
     disposeAgent(id);
-    return c.json({ agent });
+    await syncAgent(agent);
+    return c.json({ agent: withTelegram(agent) });
   } catch (error) {
     if (error instanceof ValidationError) return c.json({ error: { kind: "invalid", message: error.message } }, 400);
     throw error;
   }
 });
 
-app.delete("/api/admin/agents/:id", (c) => {
+app.delete("/api/admin/agents/:id", async (c) => {
   const id = c.req.param("id");
   if (!getAgent(id)) return c.json({ error: { kind: "not_found" } }, 404);
+  await stopAgent(id);
   disposeAgent(id);
   deleteAgent(id);
   removeAgentData(id);
@@ -180,7 +189,7 @@ app.get("/api/admin/usage", async (c) => {
 // --- Чат ------------------------------------------------------------------
 
 async function dispatchChat(c: Context): Promise<Response> {
-  const agentId = c.req.param("agentId");
+  const agentId = c.req.param("agentId") ?? "";
   const handler = await getHandler(agentId);
   if (!handler) return c.json({ error: { kind: "not_found" } }, 404);
   return handler.fetch(c.req.raw);
@@ -188,6 +197,11 @@ async function dispatchChat(c: Context): Promise<Response> {
 
 app.all("/api/agents/:agentId/chat", dispatchChat);
 app.all("/api/agents/:agentId/chat/*", dispatchChat);
+
+// --- Мессенджеры ----------------------------------------------------------
+// Вебхук Telegram: /api/telegram/<agentId>/telegram/webhook (только при TELEGRAM_RECEIVE=webhook).
+// При опросе (по умолчанию) адрес просто не используется.
+app.all("/api/telegram/:agentId/*", (c) => handleWebhook(c.req.param("agentId") ?? "", c.req.raw));
 
 // --- Фронтенд -------------------------------------------------------------
 // Один процесс может отдавать и SPA (agent.aiassistan.ru), и API.
@@ -210,16 +224,19 @@ for (const agent of listAgents()) {
   await getHandler(agent.id).catch((error) => console.error(`[agent ${agent.id}] не удалось подготовить`, error));
 }
 
+await startTelegram().catch((error) => console.error("[telegram] не удалось поднять ботов", error));
+
 const server = serve({ fetch: app.fetch, port: env.port }, (info) => {
   console.log(`AI-ассистент API: http://127.0.0.1:${info.port}`);
   console.log(`Разрешённый источник фронтенда: ${env.frontendOrigin}`);
 });
 
-let stopping = false;
+let stoppingProcess = false;
 async function shutdown(signal: string): Promise<void> {
-  if (stopping) return;
-  stopping = true;
+  if (stoppingProcess) return;
+  stoppingProcess = true;
   console.log(`[${signal}] останавливаемся…`);
+  await stopTelegram();
   await flushAll();
   closeAll();
   server.close(() => process.exit(0));

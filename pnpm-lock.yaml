@@ -26,6 +26,9 @@ importers:
       '@ykurilov/agent-chat-memory':
         specifier: 0.121.0
         version: 0.121.0
+      '@ykurilov/agent-chat-messengers':
+        specifier: 0.121.0
+        version: 0.121.0(@ykurilov/agent-chat-react@0.121.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7))(better-sqlite3@13.2.0)(react@19.3.1)
       '@ykurilov/agent-chat-react':
         specifier: 0.121.0
         version: 0.121.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)
@@ -1246,6 +1249,24 @@ packages:
   '@ykurilov/agent-chat-memory@0.121.0':
     resolution: {integrity: sha512-h2TLBfNmLUGtAcKdAUc/U3CLH/8z+exqBC3pvZbayQcnRduM8AjOaTGoTnbQ93DN6s/PGwqtSm+PjyGA0/Nxtg==}
     engines: {node: '>=22'}
+
+  '@ykurilov/agent-chat-messengers@0.121.0':
+    resolution: {integrity: sha512-eKa+dpIcfCbVDIO1cROzeKcUIbbl9/8pY3AbQEgFEcxDqwhG4ynKAeUKek0j/n1cnBcpHyLDDbbp8BFzZfGKjg==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      '@ykurilov/agent-chat-react': ^0.121.0
+      better-sqlite3: ^13.0.3
+      pg: ^8.23.0
+      react: ~19.0.1 || ~19.1.2 || ^19.2.1
+    peerDependenciesMeta:
+      '@ykurilov/agent-chat-react':
+        optional: true
+      better-sqlite3:
+        optional: true
+      pg:
+        optional: true
+      react:
+        optional: true
 
   '@ykurilov/agent-chat-react@0.121.0':
     resolution: {integrity: sha512-772vBMiCtGridGHsUoPT3/r4vbdwRHd2IojI+Yp3Ccp3ZqWQoDfrOIVBRSlBFqhjc2BFCyZ1247qLLs2UNhnpw==}
@@ -3151,6 +3172,45 @@ snapshots:
       ai: 7.0.122(zod@4.6.7)
       zod: 4.6.7
     transitivePeerDependencies:
+      - vitest
+
+  '@ykurilov/agent-chat-messengers@0.121.0(@ykurilov/agent-chat-react@0.121.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7))(better-sqlite3@13.2.0)(react@19.3.1)':
+    dependencies:
+      '@ykurilov/agent-chat-core': 0.121.0
+      drizzle-orm: 0.45.4(better-sqlite3@13.2.0)
+    optionalDependencies:
+      '@ykurilov/agent-chat-react': 0.121.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)
+      better-sqlite3: 13.2.0
+      react: 19.3.1
+    transitivePeerDependencies:
+      - '@aws-sdk/client-rds-data'
+      - '@cloudflare/workers-types'
+      - '@electric-sql/pglite'
+      - '@libsql/client'
+      - '@libsql/client-wasm'
+      - '@neondatabase/serverless'
+      - '@netlify/db'
+      - '@op-engineering/op-sqlite'
+      - '@opentelemetry/api'
+      - '@planetscale/database'
+      - '@prisma/client'
+      - '@tidbcloud/serverless'
+      - '@types/better-sqlite3'
+      - '@types/pg'
+      - '@types/sql.js'
+      - '@upstash/redis'
+      - '@vercel/postgres'
+      - '@xata.io/client'
+      - bun-types
+      - expo-sqlite
+      - gel
+      - knex
+      - kysely
+      - mysql2
+      - postgres
+      - prisma
+      - sql.js
+      - sqlite3
       - vitest
 
   '@ykurilov/agent-chat-react@0.121.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)':

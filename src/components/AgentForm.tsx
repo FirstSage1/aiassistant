@@ -187,13 +187,22 @@ export function AgentForm({
           </div>
 
           <label className="field">
-            <span>Токен Telegram-бота <em>· следующий этап</em></span>
+            <span>Токен Telegram-бота</span>
             <input
               value={form.telegramToken}
               maxLength={200}
               onChange={(event) => update("telegramToken", event.target.value)}
-              placeholder="123456789:AA… — пока сохраняется на будущее"
+              placeholder="123456789:AA… — токен от @BotFather"
+              autoComplete="off"
+              spellCheck={false}
             />
+            <small>
+              {agent?.telegram?.state === "ready"
+                ? `Бот @${agent.telegram.username} на связи — напишите ему в Telegram.`
+                : agent?.telegram?.state === "error"
+                  ? `Бот не запустился: ${agent.telegram.error ?? "проверьте токен"}.`
+                  : "Создайте бота у @BotFather (/newbot) и вставьте токен — он заработает сразу после сохранения. Пустое поле — агент только в вебе."}
+            </small>
           </label>
 
           {error && <div className="form-error" role="alert">{error}</div>}

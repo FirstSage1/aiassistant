@@ -21,6 +21,12 @@ export const env = {
   deepseekKey: process.env.DEEPSEEK_API_KEY ?? "",
   deepseekBaseUrl: process.env.DEEPSEEK_BASE_URL ?? "",
   nodeEnv: process.env.NODE_ENV ?? "development",
+  /** Как Telegram-боты принимают сообщения: опрос (по умолчанию) или вебхук. */
+  telegramReceive: (process.env.TELEGRAM_RECEIVE ?? "polling").trim().toLowerCase() === "webhook" ? ("webhook" as const) : ("polling" as const),
+  /** Публичный адрес приложения без слэша в конце: нужен для вебхука. */
+  publicUrl: (process.env.PUBLIC_URL ?? "").trim().replace(/\/+$/, ""),
+  /** Адрес Bot API через прокси (по умолчанию https://api.telegram.org). */
+  telegramApiBase: (process.env.TELEGRAM_API_BASE ?? "").trim().replace(/\/+$/, ""),
 };
 
 export const isProd = env.nodeEnv === "production";
@@ -34,5 +40,8 @@ export function assertConfig(): void {
   }
   if (!env.deepseekKey) {
     console.warn("[config] DEEPSEEK_API_KEY не задан: чат не сможет отвечать, поиск в интернете выключен");
+  }
+  if (env.telegramReceive === "webhook" && !env.publicUrl) {
+    console.warn("[config] TELEGRAM_RECEIVE=webhook, но PUBLIC_URL не задан: Telegram-боты не смогут зарегистрировать вебхук");
   }
 }

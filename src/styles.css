@@ -428,6 +428,21 @@ body {
   color: var(--yk-faint);
 }
 
+.chip-tg {
+  color: var(--yk-accent-text);
+  background: var(--yk-accent-soft);
+  text-decoration: none;
+}
+
+.chip-tg:hover {
+  text-decoration: underline;
+}
+
+.chip-error {
+  color: #b42318;
+  background: color-mix(in srgb, #b42318 12%, transparent);
+}
+
 .agent-card-actions {
   display: flex;
   gap: 8px;

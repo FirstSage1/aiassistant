@@ -9,6 +9,9 @@
     "build:web": "vite build",
     "build:server": "esbuild server/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist-server/index.mjs --packages=external --resolve-extensions=.ts,.js",
     "build": "npm run build:web && npm run build:server",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "check:telegram": "node scripts/telegram-check.mjs",
+    "check:telegram:ui": "node scripts/telegram-ui-check.mjs",
     "start": "tsx server/index.ts",
     "start:prod": "node dist-server/index.mjs"
   },
@@ -19,6 +22,7 @@
     "@ykurilov/agent-chat-attachments": "0.121.0",
     "@ykurilov/agent-chat-core": "0.121.0",
     "@ykurilov/agent-chat-memory": "0.121.0",
+    "@ykurilov/agent-chat-messengers": "0.121.0",
     "@ykurilov/agent-chat-react": "0.121.0",
     "@ykurilov/agent-chat-server": "0.121.0",
     "@ykurilov/agent-chat-skin-oduvanchik": "0.121.0",

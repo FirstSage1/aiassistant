@@ -1,3 +1,11 @@
+export interface TelegramStatus {
+  state: "off" | "starting" | "ready" | "error";
+  receive: "polling" | "webhook";
+  username?: string;
+  botUrl?: string;
+  error?: string;
+}
+
 export interface Agent {
   id: string;
   name: string;
@@ -9,6 +17,8 @@ export interface Agent {
   memory: boolean;
   attachments: boolean;
   telegramToken: string;
+  /** Состояние Telegram-бота агента: считает сервер. */
+  telegram: TelegramStatus;
   createdAt: string;
   updatedAt: string;
 }

@@ -10,6 +10,8 @@ function AgentCard({ agent, onOpen, onEdit }: { agent: Agent; onOpen: () => void
     agent.attachments ? "Файлы" : null,
   ].filter(Boolean) as string[];
 
+  const telegram = agent.telegram;
+
   return (
     <article className="agent-card">
       <div className="agent-card-top">
@@ -22,6 +24,15 @@ function AgentCard({ agent, onOpen, onEdit }: { agent: Agent; onOpen: () => void
 
       <div className="chips">
         {capabilities.length > 0 ? capabilities.map((item) => <span className="chip" key={item}>{item}</span>) : <span className="chip chip-muted">Только текст</span>}
+        {telegram?.state === "ready" && telegram.botUrl && (
+          <a className="chip chip-tg" href={telegram.botUrl} target="_blank" rel="noreferrer" title="Открыть бота в Telegram">
+            ✈️ @{telegram.username}
+          </a>
+        )}
+        {telegram?.state === "starting" && <span className="chip chip-muted">Telegram: запускаем…</span>}
+        {telegram?.state === "error" && (
+          <span className="chip chip-error" title={telegram.error}>Telegram: не запустился</span>
+        )}
       </div>
 
       <div className="agent-card-actions">
@@ -78,8 +89,8 @@ export function AgentsAdmin({
         <div className="admin-hero">
           <h1>Агенты</h1>
           <p>
-            Опишите характер и правила агента — он будет отвечать в чате и, когда подключим мессенджеры,
-            в Telegram и других каналах. У каждого агента своя переписка, память и файлы.
+            Опишите характер и правила агента — он отвечает в вебе и в Telegram: у каждого агента свой бот,
+            своя переписка, память и файлы.
           </p>
         </div>
 
