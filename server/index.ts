@@ -34,6 +34,15 @@ import {
   listBotsForPoller,
   restartAll as restartTelegramBots,
 } from "./messengers.js";
+import {
+  statusOf as vkStatusOf,
+  syncAgent as syncVkAgent,
+  stopAgent as stopVkAgent,
+  startAll as startVk,
+  stopAll as stopVk,
+  handleWebhook as handleVkWebhook,
+} from "./vk.js";
+import { closeMessengerStore } from "./messenger-store.js";
 import { enableBridge, disableBridge, telegramMode, pollerKey } from "./telegram-settings.js";
 
 assertConfig();
@@ -123,7 +132,28 @@ app.use("/api/agents/*", async (c, next) => {
 // --- Агенты ---------------------------------------------------------------
 
 function withTelegram<T extends { id: string }>(agent: T) {
-  return { ...agent, telegram: statusOf(agent.id) };
+  return { ...agent, telegram: statusOf(agent.id), vk: vkStatusOf(agent.id) };
+}
+
+/** Публичный адрес, с которого открыли панель: по нему регистрируем приём Callback API ВК. */
+function panelOrigin(c: Context): string | undefined {
+  const origin = c.req.header("origin")?.trim();
+  if (origin) return origin;
+
+  const referer = c.req.header("referer")?.trim();
+  if (referer) {
+    try {
+      return new URL(referer).origin;
+    } catch {
+      // битый Referer — пробуем дальше
+    }
+  }
+
+  const host = (c.req.header("x-forwarded-host") || c.req.header("host") || "").split(",")[0].trim();
+  if (!host) return undefined;
+  const proto = (c.req.header("x-forwarded-proto") ?? "").split(",")[0].trim();
+  const local = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host);
+  return `${proto || (local ? "http" : "https")}://${host}`;
 }
 
 app.get("/api/admin/agents", (c) => c.json({ agents: listAgents().map(withTelegram) }));
@@ -133,6 +163,7 @@ app.post("/api/admin/agents", async (c) => {
     const input = (await c.req.json()) as AgentInput;
     const agent = createAgent(input);
     await syncAgent(agent);
+    await syncVkAgent(agent, { publicBase: panelOrigin(c) });
     return c.json({ agent: withTelegram(agent) }, 201);
   } catch (error) {
     if (error instanceof ValidationError) return c.json({ error: { kind: "invalid", message: error.message } }, 400);
@@ -147,8 +178,10 @@ app.put("/api/admin/agents/:id", async (c) => {
     const input = (await c.req.json()) as AgentInput;
     const agent = updateAgent(id, input);
     await stopAgent(id);
+    await stopVkAgent(id);
     disposeAgent(id);
     await syncAgent(agent);
+    await syncVkAgent(agent, { publicBase: panelOrigin(c) });
     return c.json({ agent: withTelegram(agent) });
   } catch (error) {
     if (error instanceof ValidationError) return c.json({ error: { kind: "invalid", message: error.message } }, 400);
@@ -160,6 +193,7 @@ app.delete("/api/admin/agents/:id", async (c) => {
   const id = c.req.param("id");
   if (!getAgent(id)) return c.json({ error: { kind: "not_found" } }, 404);
   await stopAgent(id);
+  await stopVkAgent(id);
   disposeAgent(id);
   deleteAgent(id);
   removeAgentData(id);
@@ -252,6 +286,10 @@ app.get("/api/telegram/bots", (c) => {
 // В режиме bridge сюда их присылает cron-мост, в режиме webhook — сам Telegram.
 app.all("/api/telegram/:agentId/*", (c) => handleWebhook(c.req.param("agentId") ?? "", c.req.raw));
 
+// Приём событий сообщества ВКонтакте: /api/vk/<agentId>/vk/callback.
+// Адрес и секретный ключ регистрируются в сообществе автоматически по ключу доступа.
+app.all("/api/vk/:agentId/*", (c) => handleVkWebhook(c.req.param("agentId") ?? "", c.req.raw));
+
 // --- Фронтенд -------------------------------------------------------------
 // Один процесс может отдавать и SPA (agent.aiassistan.ru), и API.
 const distDir = path.resolve(process.cwd(), "dist");
@@ -269,16 +307,19 @@ app.onError((error, c) => {
   return c.json({ error: { kind: "internal", message: "Внутренняя ошибка сервера" } }, 500);
 });
 
+// Сначала слушаем порт, потом поднимаем ботов: VK подтверждает адрес приёма запросом
+// на этот же сервер, поэтому при старте он уже должен быть доступен.
+const server = serve({ fetch: app.fetch, port: env.port }, (info) => {
+  console.log(`AI-ассистент API: http://127.0.0.1:${info.port}`);
+  console.log(`Разрешённый источник фронтенда: ${env.frontendOrigin}`);
+});
+
 for (const agent of listAgents()) {
   await getHandler(agent.id).catch((error) => console.error(`[agent ${agent.id}] не удалось подготовить`, error));
 }
 
 await startTelegram().catch((error) => console.error("[telegram] не удалось поднять ботов", error));
-
-const server = serve({ fetch: app.fetch, port: env.port }, (info) => {
-  console.log(`AI-ассистент API: http://127.0.0.1:${info.port}`);
-  console.log(`Разрешённый источник фронтенда: ${env.frontendOrigin}`);
-});
+await startVk().catch((error) => console.error("[vk] не удалось поднять сообщества", error));
 
 let stoppingProcess = false;
 async function shutdown(signal: string): Promise<void> {
@@ -286,7 +327,9 @@ async function shutdown(signal: string): Promise<void> {
   stoppingProcess = true;
   console.log(`[${signal}] останавливаемся…`);
   await stopTelegram();
+  await stopVk();
   await flushAll();
+  await closeMessengerStore();
   closeAll();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 10_000).unref();

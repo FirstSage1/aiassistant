@@ -6,6 +6,19 @@ export interface TelegramStatus {
   error?: string;
 }
 
+export interface VkStatus {
+  state: "off" | "starting" | "ready" | "error";
+  groupId?: number;
+  groupName?: string;
+  screenName?: string;
+  botUrl?: string;
+  callbackUrl?: string;
+  secret?: string;
+  confirmation?: string;
+  registered?: boolean;
+  error?: string;
+}
+
 export interface TelegramSettings {
   mode: "app" | "bridge" | "webhook";
   key: string;
@@ -23,8 +36,13 @@ export interface Agent {
   memory: boolean;
   attachments: boolean;
   telegramToken: string;
+  vkToken: string;
+  vkGroup: string;
+  vkConfirmation: string;
   /** Состояние Telegram-бота агента: считает сервер. */
   telegram: TelegramStatus;
+  /** Состояние сообщества ВКонтакте: считает сервер. */
+  vk: VkStatus;
   createdAt: string;
   updatedAt: string;
 }
@@ -39,6 +57,9 @@ export interface AgentInput {
   memory: boolean;
   attachments: boolean;
   telegramToken: string;
+  vkToken: string;
+  vkGroup: string;
+  vkConfirmation: string;
 }
 
 export interface UsageRow {

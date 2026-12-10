@@ -482,6 +482,53 @@ body {
   background: color-mix(in srgb, #b42318 12%, transparent);
 }
 
+.chip-vk {
+  color: #1f6feb;
+  background: color-mix(in srgb, #1f6feb 12%, transparent);
+  text-decoration: none;
+}
+
+.chip-vk:hover {
+  text-decoration: underline;
+}
+
+.chip-warn {
+  color: #8a5a00;
+  background: color-mix(in srgb, #8a5a00 12%, transparent);
+}
+
+.vk-details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--yk-border);
+  border-radius: 12px;
+  background: var(--yk-surface-2);
+}
+
+.vk-details-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vk-details-row > span {
+  font-size: 12px;
+  color: var(--yk-muted);
+}
+
+.vk-details-row code {
+  font-size: 12px;
+  color: var(--yk-text);
+  word-break: break-all;
+}
+
+.vk-warn {
+  font-size: 12px;
+  color: #8a5a00;
+}
+
 .agent-card-actions {
   display: flex;
   gap: 8px;

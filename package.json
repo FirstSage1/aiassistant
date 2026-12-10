@@ -12,6 +12,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check:telegram": "node scripts/telegram-check.mjs",
     "check:telegram:ui": "node scripts/telegram-ui-check.mjs",
+    "check:vk": "node scripts/vk-check.mjs",
     "start": "tsx server/index.ts",
     "start:prod": "node dist-server/index.mjs"
   },

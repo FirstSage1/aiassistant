@@ -11,6 +11,7 @@ function AgentCard({ agent, onOpen, onEdit }: { agent: Agent; onOpen: () => void
   ].filter(Boolean) as string[];
 
   const telegram = agent.telegram;
+  const vk = agent.vk;
 
   return (
     <article className="agent-card">
@@ -32,6 +33,18 @@ function AgentCard({ agent, onOpen, onEdit }: { agent: Agent; onOpen: () => void
         {telegram?.state === "starting" && <span className="chip chip-muted">Telegram: запускаем…</span>}
         {telegram?.state === "error" && (
           <span className="chip chip-error" title={telegram.error}>Telegram: не запустился</span>
+        )}
+        {vk?.state === "ready" && vk.botUrl && (
+          <a className="chip chip-vk" href={vk.botUrl} target="_blank" rel="noreferrer" title="Открыть диалог с сообществом">
+            ВК{vk.screenName ? ` · ${vk.screenName}` : ""}
+          </a>
+        )}
+        {vk?.state === "starting" && <span className="chip chip-muted">ВК: подключаем…</span>}
+        {vk?.state === "error" && (
+          <span className="chip chip-error" title={vk.error}>ВК: не подключился</span>
+        )}
+        {vk?.state === "ready" && vk.error && (
+          <span className="chip chip-warn" title={vk.error}>ВК: настройки вручную</span>
         )}
       </div>
 
@@ -112,8 +125,8 @@ export function AgentsAdmin({
         <div className="admin-hero">
           <h1>Агенты</h1>
           <p>
-            Опишите характер и правила агента — он отвечает в вебе и в Telegram: у каждого агента свой бот,
-            своя переписка, память и файлы.
+            Опишите характер и правила агента — он отвечает в вебе, в Telegram и во ВКонтакте: у каждого агента
+            свой бот и своя переписка, память и файлы.
           </p>
         </div>
 

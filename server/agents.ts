@@ -14,6 +14,12 @@ export interface Agent {
   memory: boolean;
   attachments: boolean;
   telegramToken: string;
+  /** Ключ доступа сообщества ВКонтакте (права «Управление сообществом» и «Сообщения сообщества»). */
+  vkToken: string;
+  /** Сообщество ВКонтакте: номер или короткий адрес, например aiassistan. */
+  vkGroup: string;
+  /** Строка подтверждения Callback API: заполняется сама, нужна только если VK не отдал её по ключу. */
+  vkConfirmation: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -28,6 +34,9 @@ export interface AgentInput {
   memory?: boolean;
   attachments?: boolean;
   telegramToken?: string;
+  vkToken?: string;
+  vkGroup?: string;
+  vkConfirmation?: string;
 }
 
 interface RegistryFile {
@@ -61,7 +70,15 @@ function load(): Agent[] {
   if (!fs.existsSync(registryPath)) return [];
   try {
     const parsed = JSON.parse(fs.readFileSync(registryPath, "utf8")) as RegistryFile;
-    return Array.isArray(parsed.agents) ? parsed.agents : [];
+    const agents = Array.isArray(parsed.agents) ? parsed.agents : [];
+    // Карточки, записанные до появления ВК, читаются как пустые поля ВК.
+    return agents.map((agent) => ({
+      ...agent,
+      telegramToken: agent.telegramToken ?? "",
+      vkToken: agent.vkToken ?? "",
+      vkGroup: agent.vkGroup ?? "",
+      vkConfirmation: agent.vkConfirmation ?? "",
+    }));
   } catch {
     return [];
   }
@@ -126,6 +143,9 @@ function normalize(input: AgentInput, existing?: Agent): AgentInput {
     memory: cleanBool(input.memory, existing?.memory ?? true),
     attachments: cleanBool(input.attachments, existing?.attachments ?? true),
     telegramToken: cleanString(input.telegramToken, "Токен Telegram", 200),
+    vkToken: cleanString(input.vkToken, "Токен ВКонтакте", 300),
+    vkGroup: cleanString(input.vkGroup, "Сообщество ВКонтакте", 100),
+    vkConfirmation: cleanString(input.vkConfirmation, "Строка подтверждения ВКонтакте", 100),
   };
 }
 
@@ -153,6 +173,9 @@ export function createAgent(input: AgentInput): Agent {
     memory: normalized.memory ?? true,
     attachments: normalized.attachments ?? true,
     telegramToken: normalized.telegramToken ?? "",
+    vkToken: normalized.vkToken ?? "",
+    vkGroup: normalized.vkGroup ?? "",
+    vkConfirmation: normalized.vkConfirmation ?? "",
     createdAt: now,
     updatedAt: now,
   };
@@ -175,6 +198,9 @@ export function updateAgent(id: string, input: AgentInput): Agent {
     memory: normalized.memory ?? existing.memory,
     attachments: normalized.attachments ?? existing.attachments,
     telegramToken: normalized.telegramToken ?? existing.telegramToken,
+    vkToken: normalized.vkToken ?? existing.vkToken,
+    vkGroup: normalized.vkGroup ?? existing.vkGroup,
+    vkConfirmation: normalized.vkConfirmation ?? existing.vkConfirmation,
     updatedAt: new Date().toISOString(),
   };
   mutate((agents) => {

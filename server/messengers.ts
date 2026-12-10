@@ -1,18 +1,15 @@
 import { createHmac } from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import {
   createMessengers,
   type AttachmentIngest,
-  type ClosableMessengerStore,
   type MessengerChatService,
 } from "@ykurilov/agent-chat-messengers";
-import { createSqliteMessengerStore } from "@ykurilov/agent-chat-messengers/sqlite";
 import { telegramBot, type TelegramMessengerBot } from "@ykurilov/agent-chat-messengers/telegram";
 import { env } from "./env.js";
 import { userFromRequest } from "./auth.js";
 import { listAgents, type Agent } from "./agents.js";
 import { getAttachments, getService } from "./chat.js";
+import { getMessengerStore } from "./messenger-store.js";
 import { telegramMode, type TelegramMode } from "./telegram-settings.js";
 
 /**
@@ -47,7 +44,6 @@ interface BotInstance {
 const bots = new Map<string, BotInstance>();
 const statuses = new Map<string, TelegramStatus>();
 
-let storePromise: Promise<ClosableMessengerStore> | null = null;
 let stopping = false;
 
 /** Секрет вебхука стабилен между перезапусками: иначе Telegram отвергнет обновления. */
@@ -68,19 +64,6 @@ async function clearTelegramWebhook(token: string): Promise<void> {
   } catch (error) {
     console.warn("[telegram] не удалось снять вебхук", error instanceof Error ? error.message : error);
   }
-}
-
-function getStore(): Promise<ClosableMessengerStore> {
-  if (!storePromise) {
-    storePromise = (async () => {
-      fs.mkdirSync(env.dataDir, { recursive: true });
-      return createSqliteMessengerStore({ filePath: path.join(env.dataDir, "messengers.sqlite") });
-    })().catch((error) => {
-      storePromise = null;
-      throw error;
-    });
-  }
-  return storePromise;
 }
 
 async function readBotUsername(token: string): Promise<{ ok: true; username: string } | { ok: false; error: string }> {
@@ -159,7 +142,7 @@ export async function syncAgent(agent: Agent): Promise<void> {
       : undefined;
 
     const messengers = createMessengers({
-      store: await getStore(),
+      store: await getMessengerStore(),
       bots: [bot],
       basePath,
       service: service as unknown as MessengerChatService,
@@ -232,16 +215,11 @@ export async function startAll(): Promise<void> {
   );
 }
 
-/** Остановить всех ботов и закрыть общую базу моста. */
+/** Остановить всех ботов Telegram (общую базу моста закрывает сервер целиком). */
 export async function stopAll(): Promise<void> {
   stopping = true;
   for (const agentId of [...bots.keys()]) {
     await stopAgent(agentId);
-  }
-  if (storePromise) {
-    const store = await storePromise.catch(() => null);
-    storePromise = null;
-    await store?.close().catch((error) => console.error("[telegram] не удалось закрыть хранилище моста", error));
   }
 }
 

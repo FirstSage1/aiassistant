@@ -35,10 +35,12 @@ export const env = {
   telegramModeEnv: readTelegramMode((process.env.TELEGRAM_MODE ?? "").trim() || undefined),
   /** Ключ моста: без него адрес со списком ботов закрыт. */
   pollerKeyEnv: (process.env.POLLER_KEY ?? "").trim(),
-  /** Публичный адрес приложения без слэша в конце: нужен для вебхука. */
+  /** Публичный адрес приложения без слэша в конце: нужен для вебхука Telegram и Callback API ВК. */
   publicUrl: (process.env.PUBLIC_URL ?? "").trim().replace(/\/+$/, ""),
   /** Адрес Bot API через прокси (по умолчанию https://api.telegram.org). */
   telegramApiBase: (process.env.TELEGRAM_API_BASE ?? "").trim().replace(/\/+$/, ""),
+  /** Адрес VK API через прокси (по умолчанию https://api.vk.com). */
+  vkApiBase: (process.env.VK_API_BASE ?? "").trim().replace(/\/+$/, ""),
 };
 
 export const isProd = env.nodeEnv === "production";

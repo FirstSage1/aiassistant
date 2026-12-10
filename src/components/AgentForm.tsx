@@ -32,6 +32,9 @@ function toInput(agent: Agent | null): AgentInput {
     memory: agent?.memory ?? true,
     attachments: agent?.attachments ?? true,
     telegramToken: agent?.telegramToken ?? "",
+    vkToken: agent?.vkToken ?? "",
+    vkGroup: agent?.vkGroup ?? "",
+    vkConfirmation: agent?.vkConfirmation ?? "",
   };
 }
 
@@ -204,6 +207,73 @@ export function AgentForm({
                   : "Создайте бота у @BotFather (/newbot) и вставьте токен — он заработает сразу после сохранения. Пустое поле — агент только в вебе."}
             </small>
           </label>
+
+          <label className="field">
+            <span>Токен сообщества ВКонтакте</span>
+            <input
+              value={form.vkToken}
+              maxLength={300}
+              onChange={(event) => update("vkToken", event.target.value)}
+              placeholder="vk1.a.… — ключ доступа сообщества"
+              autoComplete="off"
+              spellCheck={false}
+            />
+            <small>
+              {agent?.vk?.state === "ready"
+                ? `Сообщество «${agent.vk.groupName ?? "ВКонтакте"}» на связи — напишите в ${agent.vk.screenName ? `vk.me/${agent.vk.screenName}` : "диалог сообщества"}.`
+                : agent?.vk?.state === "error"
+                  ? `ВК не подключился: ${agent.vk.error ?? "проверьте ключ и сообщество"}.`
+                  : "Ключ сообщества: «Управление» → «Дополнительно» → «Работа с API» → «Создать ключ». Отметьте права «Управление сообществом» и «Сообщения сообщества»."}
+            </small>
+          </label>
+
+          <label className="field">
+            <span>Сообщество ВКонтакте</span>
+            <input
+              value={form.vkGroup}
+              maxLength={100}
+              onChange={(event) => update("vkGroup", event.target.value)}
+              placeholder="aiassistan или 123456789"
+              autoComplete="off"
+              spellCheck={false}
+            />
+            <small>
+              Номер сообщества или короткий адрес из ссылки vk.com/… После сохранения приложение само
+              добавит сервер Callback API и включит события — писать сообществу можно сразу.
+            </small>
+          </label>
+
+          <label className="field">
+            <span>Строка подтверждения ВКонтакте</span>
+            <input
+              value={form.vkConfirmation}
+              maxLength={100}
+              onChange={(event) => update("vkConfirmation", event.target.value)}
+              placeholder="заполняется автоматически"
+              autoComplete="off"
+              spellCheck={false}
+            />
+            <small>
+              Нужна, только если у ключа нет права «Управление сообществом»: возьмите её в настройках
+              Callback API сообщества и впишите сюда.
+            </small>
+          </label>
+
+          {agent?.vk?.state === "ready" && (
+            <div className="vk-details">
+              <div className="vk-details-row">
+                <span>Адрес Callback API</span>
+                <code>{agent.vk.callbackUrl || "— сохраните карточку из панели, чтобы узнать адрес"}</code>
+              </div>
+              <div className="vk-details-row">
+                <span>Секретный ключ</span>
+                <code>{agent.vk.secret ?? "—"}</code>
+              </div>
+              {agent.vk.registered === false && (
+                <span className="vk-warn">VK ещё не подтвердил адрес — проверьте, что приложение открыто снаружи.</span>
+              )}
+            </div>
+          )}
 
           {error && <div className="form-error" role="alert">{error}</div>}
 
