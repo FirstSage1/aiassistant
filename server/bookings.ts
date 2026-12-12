@@ -2,13 +2,29 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { env } from "./env.js";
-import { getClient, getService, ValidationError, WEEKDAYS, type Client, type Service, type TimeWindow, type Weekday } from "./clients.js";
+import { writeFileAtomic } from "./atomic.js";
+import {
+  activeMasters,
+  getClient,
+  getMaster,
+  getService,
+  ValidationError,
+  WEEKDAYS,
+  type Client,
+  type Master,
+  type Service,
+  type TimeWindow,
+  type Weekday,
+} from "./clients.js";
 
 /**
  * Записи клиентов и сетка свободных окон.
  * Времена — местные для клиента (settings.timezone), даты — «ГГГГ-ММ-ДД».
- * Работает без базы: небольшой JSON-файл рядом с agents.json, запись атомарная.
+ * Если у клиента заведены мастера, каждый мастер занимает своё время;
+ * без мастеров работает один неявный мастер (старое поведение).
  */
+
+export type BookingSource = "ai" | "panel" | "public";
 
 export interface Booking {
   id: string;
@@ -21,11 +37,14 @@ export interface Booking {
   date: string;
   start: string;
   end: string;
+  /** Пусто — старый режим без мастеров. */
+  masterId: string;
+  masterName: string;
   customerName: string;
   customerPhone: string;
   comment: string;
-  /** Откуда пришла запись: ИИ-секретарь или панель. */
-  source: "ai" | "panel";
+  /** Откуда пришла запись: ИИ-секретарь, панель или публичная страница. */
+  source: BookingSource;
   status: "active" | "cancelled";
   createdAt: string;
   updatedAt: string;
@@ -35,10 +54,12 @@ export interface BookingInput {
   serviceId?: unknown;
   date?: unknown;
   start?: unknown;
+  masterId?: unknown;
   customerName?: unknown;
   customerPhone?: unknown;
   comment?: unknown;
   source?: unknown;
+  status?: unknown;
 }
 
 export interface Slot {
@@ -59,18 +80,21 @@ function load(): Booking[] {
   if (!fs.existsSync(bookingsPath)) return [];
   try {
     const parsed = JSON.parse(fs.readFileSync(bookingsPath, "utf8")) as Partial<BookingsFile>;
-    return Array.isArray(parsed.bookings) ? parsed.bookings : [];
+    if (!Array.isArray(parsed.bookings)) return [];
+    return parsed.bookings.map((booking) => ({
+      ...booking,
+      masterId: booking.masterId ?? "",
+      masterName: booking.masterName ?? "",
+      source: booking.source === "panel" || booking.source === "public" ? booking.source : "ai",
+    }));
   } catch {
     return [];
   }
 }
 
 function save(bookings: Booking[]): void {
-  fs.mkdirSync(env.dataDir, { recursive: true });
   const toFile: BookingsFile = { version: 1, bookings };
-  const tmp = `${bookingsPath}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(toFile, null, 2), "utf8");
-  fs.renameSync(tmp, bookingsPath);
+  writeFileAtomic(bookingsPath, JSON.stringify(toFile, null, 2));
 }
 
 let cache: Booking[] | null = null;
@@ -156,7 +180,11 @@ export function weekdayOf(date: string): Weekday {
   return WEEKDAYS[(index + 6) % 7]!.key;
 }
 
+/** Окна на дату с учётом исключений: выходной или особые часы. */
 export function windowsFor(client: Client, date: string): TimeWindow[] {
+  if (!isDate(date)) return [];
+  const exception = client.exceptions.find((item) => item.date === date);
+  if (exception) return exception.closed ? [] : exception.windows;
   const day = client.schedule[weekdayOf(date)];
   return day.enabled ? day.windows : [];
 }
@@ -191,12 +219,10 @@ function activeBookingsOf(clientId: string, date: string): Booking[] {
   return all().filter((booking) => booking.clientId === clientId && booking.date === date && booking.status === "active");
 }
 
-/** Занятые промежутки дня: для проверки пересечений, в том числе между разными услугами. */
-function busyIntervals(clientId: string, date: string): { start: number; end: number }[] {
-  return activeBookingsOf(clientId, date).map((booking) => ({
-    start: minutesOf(booking.start),
-    end: minutesOf(booking.end),
-  }));
+function busyIntervals(clientId: string, date: string, masterId: string, excludeId?: string): { start: number; end: number }[] {
+  return activeBookingsOf(clientId, date)
+    .filter((booking) => booking.id !== excludeId && booking.masterId === masterId)
+    .map((booking) => ({ start: minutesOf(booking.start), end: minutesOf(booking.end) }));
 }
 
 function withinHorizon(client: Client, date: string): boolean {
@@ -209,16 +235,45 @@ function tooSoon(client: Client, date: string, start: string): boolean {
   return minutesOf(start) < nowIn(client) + client.settings.leadTimeMinutes;
 }
 
-function isSlotFree(client: Client, service: Service, date: string, start: string): boolean {
-  const startMinutes = minutesOf(start);
-  const endMinutes = startMinutes + service.durationMinutes;
-  return !busyIntervals(client.id, date).some((interval) => overlaps(startMinutes, endMinutes, interval.start, interval.end));
+/**
+ * Свободный мастер на промежуток. `` — неявный мастер старого режима.
+ * null — свободных нет.
+ */
+function freeMasterAt(
+  client: Client,
+  date: string,
+  startMinutes: number,
+  endMinutes: number,
+  options: { preferred?: string; excludeId?: string } = {},
+): { id: string; name: string } | null {
+  const isFree = (masterId: string) =>
+    !busyIntervals(client.id, date, masterId, options.excludeId).some((interval) =>
+      overlaps(startMinutes, endMinutes, interval.start, interval.end),
+    );
+
+  if (client.masters.length === 0) {
+    if (options.preferred) return null;
+    return isFree("") ? { id: "", name: "" } : null;
+  }
+
+  const preferred = options.preferred;
+  const candidates: Master[] = preferred
+    ? activeMasters(client).filter((master) => master.id === preferred)
+    : activeMasters(client);
+  for (const master of candidates) {
+    if (isFree(master.id)) return { id: master.id, name: master.name };
+  }
+  return null;
 }
 
 /** Свободные окна на дату: только они — то, что можно предложить человеку. */
-export function freeSlots(client: Client, service: Service, date: string): Slot[] {
+export function freeSlots(client: Client, service: Service, date: string, masterId?: string, excludeId?: string): Slot[] {
   if (!isDate(date) || !withinHorizon(client, date) || date < todayIn(client)) return [];
-  return gridSlots(client, service, date).filter((slot) => !tooSoon(client, date, slot.start) && isSlotFree(client, service, date, slot.start));
+  const preferred = masterId && client.masters.some((master) => master.id === masterId) ? masterId : undefined;
+  return gridSlots(client, service, date).filter((slot) => {
+    if (tooSoon(client, date, slot.start)) return false;
+    return freeMasterAt(client, date, slot.minutes, slot.minutes + service.durationMinutes, { preferred, excludeId }) !== null;
+  });
 }
 
 export function hasFreeSlots(client: Client, service: Service, date: string): boolean {
@@ -268,7 +323,36 @@ export function hasFutureBookings(clientId: string, serviceId: string): boolean 
   );
 }
 
-// --- Создание и отмена -----------------------------------------------------
+export function hasFutureBookingsForMaster(clientId: string, masterId: string): boolean {
+  const client = getClient(clientId);
+  if (!client) return false;
+  const today = todayIn(client);
+  const now = nowIn(client);
+  return all().some(
+    (booking) =>
+      booking.clientId === clientId &&
+      booking.masterId === masterId &&
+      booking.status === "active" &&
+      (booking.date > today || (booking.date === today && minutesOf(booking.start) >= now)),
+  );
+}
+
+/** Первому мастеру отдаём старые записи без мастера, иначе они «висят» без владельца. */
+export function assignOrphanBookings(clientId: string, master: Master): void {
+  let changed = false;
+  mutate((bookings) => {
+    for (const booking of bookings) {
+      if (booking.clientId === clientId && !booking.masterId) {
+        booking.masterId = master.id;
+        booking.masterName = master.name;
+        changed = true;
+      }
+    }
+  });
+  if (!changed) return;
+}
+
+// --- Создание и изменение --------------------------------------------------
 
 function cleanString(value: unknown, field: string, maxLength: number, required: boolean): string {
   if (value === undefined || value === null) {
@@ -315,13 +399,27 @@ export function createBooking(clientId: string, input: BookingInput): Booking {
   if ((startMinutes - minutesOf(window.start)) % client.settings.slotStepMinutes !== 0) {
     throw new ValidationError("Время не попадает в сетку слотов — выберите свободное окно");
   }
-  if (!isSlotFree(client, service, date, start)) throw new ValidationError("Это время уже занято — выберите другое окно");
+
+  const preferred = cleanString(input.masterId, "Мастер", 100, false);
+  if (preferred) {
+    const master = getMaster(clientId, preferred);
+    if (!master) throw new ValidationError("Мастер не найден");
+    if (!master.active) throw new ValidationError("Этот мастер сейчас не принимает");
+  }
+
+  const master = freeMasterAt(client, date, startMinutes, endMinutes, { preferred: preferred || undefined });
+  if (!master) {
+    if (preferred) throw new ValidationError("У выбранного мастера это время занято");
+    if (activeMasters(client).length > 0) throw new ValidationError("На это время все мастера заняты — выберите другое окно");
+    throw new ValidationError("Это время уже занято — выберите другое окно");
+  }
 
   const customerName = cleanString(input.customerName, "Имя клиента", 80, true);
   const customerPhone = cleanString(input.customerPhone, "Телефон", 40, true);
   if (customerPhone.replace(/\D/g, "").length < 3) throw new ValidationError("Телефон указан неверно");
   const comment = cleanString(input.comment, "Комментарий", 1_000, false);
-  const source = input.source === "panel" ? "panel" : "ai";
+  const source: BookingSource =
+    input.source === "panel" || input.source === "public" ? input.source : "ai";
 
   const now = new Date().toISOString();
   const booking: Booking = {
@@ -334,6 +432,8 @@ export function createBooking(clientId: string, input: BookingInput): Booking {
     date,
     start,
     end: timeOf(endMinutes),
+    masterId: master.id,
+    masterName: master.name,
     customerName,
     customerPhone,
     comment,
@@ -344,6 +444,95 @@ export function createBooking(clientId: string, input: BookingInput): Booking {
   };
   mutate((bookings) => bookings.push(booking));
   return booking;
+}
+
+/**
+ * Полная правка записи: услуга, дата, время, мастер, имя, телефон, комментарий.
+ * Перестановка проверяет окна и занятость заново, правка только контактов — нет.
+ */
+export function updateBooking(clientId: string, bookingId: string, input: BookingInput): Booking {
+  const client = getClient(clientId);
+  if (!client) throw new ValidationError("Клиент не найден");
+  const existing = getBooking(clientId, bookingId);
+  if (!existing) throw new ValidationError("Запись не найдена");
+  if (input.status === "cancelled") return cancelBooking(clientId, bookingId);
+  if (existing.status === "cancelled") throw new ValidationError("Отменённую запись нельзя изменить — создайте новую");
+
+  const serviceId = input.serviceId === undefined ? existing.serviceId : cleanString(input.serviceId, "Услуга", 100, true);
+  const service = getService(clientId, serviceId);
+  if (!service) throw new ValidationError("Услуга не найдена");
+  if (service.id !== existing.serviceId && !service.active) throw new ValidationError(`Услуга «${service.name}» сейчас не оказывается`);
+
+  const date = input.date === undefined ? existing.date : cleanString(input.date, "Дата", 10, true);
+  if (!isDate(date)) throw new ValidationError("Дата — в формате ГГГГ-ММ-ДД");
+  const start = input.start === undefined ? existing.start : cleanString(input.start, "Время", 5, true);
+  if (!isTime(start)) throw new ValidationError("Время — в формате ЧЧ:ММ");
+  const masterId = input.masterId === undefined ? existing.masterId : cleanString(input.masterId, "Мастер", 100, false);
+
+  const timeChanged = serviceId !== existing.serviceId || date !== existing.date || start !== existing.start || masterId !== existing.masterId;
+
+  let resolvedMasterId = masterId;
+  let resolvedMasterName = masterId ? getMaster(clientId, masterId)?.name ?? existing.masterName : "";
+
+  if (timeChanged) {
+    if (date < todayIn(client)) throw new ValidationError("Нельзя перенести запись на прошедшую дату");
+    if (!withinHorizon(client, date)) throw new ValidationError(availableDateHint(client));
+    if (tooSoon(client, date, start)) {
+      throw new ValidationError(`Слишком поздно: запись возможна не раньше чем за ${client.settings.leadTimeMinutes} минут`);
+    }
+    const startMinutes = minutesOf(start);
+    const endMinutes = startMinutes + service.durationMinutes;
+    const window = windowsFor(client, date).find(
+      (item) => startMinutes >= minutesOf(item.start) && endMinutes <= minutesOf(item.end),
+    );
+    if (!window) throw new ValidationError("Это время вне рабочих окон — выберите слот из расписания");
+    if ((startMinutes - minutesOf(window.start)) % client.settings.slotStepMinutes !== 0) {
+      throw new ValidationError("Время не попадает в сетку слотов — выберите свободное окно");
+    }
+    if (masterId) {
+      const master = getMaster(clientId, masterId);
+      if (!master || !master.active) throw new ValidationError("Мастер не найден или не принимает");
+    }
+    const free = freeMasterAt(client, date, startMinutes, endMinutes, {
+      preferred: masterId || undefined,
+      excludeId: bookingId,
+    });
+    if (!free) {
+      if (masterId) throw new ValidationError("У выбранного мастера это время занято");
+      throw new ValidationError("На это время все мастера заняты — выберите другое окно");
+    }
+    resolvedMasterId = free.id;
+    resolvedMasterName = free.name;
+  }
+
+  const customerName = input.customerName === undefined ? existing.customerName : cleanString(input.customerName, "Имя клиента", 80, true);
+  const customerPhone = input.customerPhone === undefined ? existing.customerPhone : cleanString(input.customerPhone, "Телефон", 40, true);
+  if (customerPhone.replace(/\D/g, "").length < 3) throw new ValidationError("Телефон указан неверно");
+  const comment = input.comment === undefined ? existing.comment : cleanString(input.comment, "Комментарий", 1_000, false);
+
+  const startMinutes = minutesOf(start);
+  const updated: Booking = {
+    ...existing,
+    serviceId: service.id,
+    serviceName: service.name,
+    durationMinutes: service.durationMinutes,
+    price: service.price,
+    date,
+    start,
+    end: timeOf(startMinutes + service.durationMinutes),
+    masterId: resolvedMasterId,
+    masterName: resolvedMasterName,
+    customerName,
+    customerPhone,
+    comment,
+    updatedAt: new Date().toISOString(),
+  };
+
+  mutate((bookings) => {
+    const index = bookings.findIndex((item) => item.id === bookingId && item.clientId === clientId);
+    if (index >= 0) bookings[index] = updated;
+  });
+  return updated;
 }
 
 export function cancelBooking(clientId: string, bookingId: string): Booking {

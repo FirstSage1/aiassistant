@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { env } from "./env.js";
+import { writeFileAtomic } from "./atomic.js";
 
 /**
  * Клиенты — самостоятельные бизнесы, которые пользуются ИИ-секретарём.
@@ -47,6 +48,26 @@ export interface Service {
   updatedAt: string;
 }
 
+/** Мастер (сотрудник), который принимает записи. Все мастера оказывают все услуги. */
+export interface Master {
+  id: string;
+  name: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Исключение на конкретную дату: выходной или особые окна. */
+export interface DateException {
+  /** «ГГГГ-ММ-ДД» по часовому поясу клиента. */
+  date: string;
+  /** true — выходной, записи нет; false — работаем по windows. */
+  closed: boolean;
+  /** Окна на эту дату вместо недельного расписания. */
+  windows: TimeWindow[];
+  note: string;
+}
+
 export interface ClientSettings {
   /** Шаг сетки слотов, минуты: 15, 30 или 60. */
   slotStepMinutes: number;
@@ -58,6 +79,10 @@ export interface ClientSettings {
   timezone: string;
   /** Знак валюты в ценах, например ₽. */
   currency: string;
+  /** Уведомлять владельца о новых записях. */
+  notifyOnBooking: boolean;
+  /** Telegram chat_id владельца; уведомления идут через бота его агента. */
+  telegramChatId: string;
 }
 
 export interface Client {
@@ -74,7 +99,12 @@ export interface Client {
   active: boolean;
   settings: ClientSettings;
   schedule: WeeklySchedule;
+  /** Пусто — один неявный мастер: на одно время только одна запись. */
+  masters: Master[];
+  exceptions: DateException[];
   services: Service[];
+  /** Когда владелец последний раз смотрел новые записи. */
+  notificationsSeenAt: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -104,6 +134,12 @@ export interface ProfileInput {
 export interface ScheduleInput {
   schedule: WeeklySchedule;
   settings: ClientSettings;
+  exceptions: DateException[];
+}
+
+export interface MasterInput {
+  name?: unknown;
+  active?: unknown;
 }
 
 export class ValidationError extends Error {}
@@ -179,6 +215,8 @@ export function defaultSettings(): ClientSettings {
     horizonDays: 60,
     timezone: "Europe/Moscow",
     currency: "₽",
+    notifyOnBooking: true,
+    telegramChatId: "",
   };
 }
 
@@ -221,7 +259,52 @@ function readSettings(value: unknown): ClientSettings {
     horizonDays: Number.isFinite(Number(value.horizonDays)) ? Math.max(1, Math.min(365, Number(value.horizonDays))) : fallback.horizonDays,
     timezone: TIMEZONES.includes(asString(value.timezone)) ? asString(value.timezone) : fallback.timezone,
     currency: asString(value.currency, fallback.currency).slice(0, 4) || fallback.currency,
+    notifyOnBooking: value.notifyOnBooking !== false,
+    telegramChatId: asString(value.telegramChatId).slice(0, 64),
   };
+}
+
+function isDateValue(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function readMasters(value: unknown): Master[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter(isRecord)
+    .map((master) => ({
+      id: asString(master.id),
+      name: asString(master.name),
+      active: master.active !== false,
+      createdAt: asString(master.createdAt),
+      updatedAt: asString(master.updatedAt),
+    }))
+    .filter((master) => master.id && master.name)
+    .slice(0, 50);
+}
+
+function readExceptions(value: unknown): DateException[] {
+  if (!Array.isArray(value)) return [];
+  const result: DateException[] = [];
+  const seen = new Set<string>();
+  for (const raw of value) {
+    if (!isRecord(raw)) continue;
+    const date = asString(raw.date);
+    if (!isDateValue(date) || seen.has(date)) continue;
+    const windows = Array.isArray(raw.windows)
+      ? raw.windows
+          .filter(isRecord)
+          .map((window) => ({ start: asString(window.start), end: asString(window.end) }))
+          .filter((window) => isTime(window.start) && isTime(window.end) && window.end > window.start)
+      : [];
+    const closed = raw.closed === true;
+    if (!closed && windows.length === 0) continue;
+    seen.add(date);
+    result.push({ date, closed, windows: closed ? [] : windows, note: asString(raw.note).slice(0, 200) });
+  }
+  return result.sort((a, b) => a.date.localeCompare(b.date));
 }
 
 function load(): Client[] {
@@ -238,7 +321,10 @@ function load(): Client[] {
       active: client.active !== false,
       settings: readSettings(client.settings),
       schedule: readSchedule(client.schedule),
+      masters: readMasters(client.masters),
+      exceptions: readExceptions(client.exceptions),
       services: Array.isArray(client.services) ? client.services : [],
+      notificationsSeenAt: client.notificationsSeenAt ?? client.createdAt ?? "",
     }));
   } catch {
     return [];
@@ -246,11 +332,8 @@ function load(): Client[] {
 }
 
 function save(clients: Client[]): void {
-  fs.mkdirSync(env.dataDir, { recursive: true });
   const toFile: ClientsFile = { version: 1, clients };
-  const tmp = `${registryPath}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(toFile, null, 2), "utf8");
-  fs.renameSync(tmp, registryPath);
+  writeFileAtomic(registryPath, JSON.stringify(toFile, null, 2));
 }
 
 let cache: Client[] | null = null;
@@ -401,7 +484,10 @@ export function createClient(input: ClientInput): Client {
     active: input.active !== false,
     settings: defaultSettings(),
     schedule: defaultSchedule(),
+    masters: [],
+    exceptions: [],
     services: [],
+    notificationsSeenAt: now,
     createdAt: now,
     updatedAt: now,
   };
@@ -463,7 +549,48 @@ export function deleteClient(id: string): boolean {
 
 // --- Расписание ------------------------------------------------------------
 
-export function normalizeScheduleInput(input: unknown): ScheduleInput {
+function parseWindows(rawWindows: unknown, label: string, required: boolean): TimeWindow[] {
+  const windows: TimeWindow[] = [];
+  if (!Array.isArray(rawWindows)) {
+    if (required) throw new ValidationError(`${label}: добавьте хотя бы одно окно`);
+    return windows;
+  }
+  for (const rawWindow of rawWindows) {
+    if (!isRecord(rawWindow)) throw new ValidationError(`${label}: окно заполнено неверно`);
+    const start = cleanString(rawWindow.start, "Начало окна", 5, true);
+    const end = cleanString(rawWindow.end, "Конец окна", 5, true);
+    if (!isTime(start) || !isTime(end)) throw new ValidationError(`${label}: время в формате ЧЧ:ММ`);
+    if (end <= start) throw new ValidationError(`${label}: конец окна должен быть позже начала`);
+    windows.push({ start, end });
+  }
+  windows.sort((a, b) => a.start.localeCompare(b.start));
+  for (let index = 1; index < windows.length; index += 1) {
+    if (windows[index]!.start < windows[index - 1]!.end) throw new ValidationError(`${label}: окна пересекаются`);
+  }
+  if (required && windows.length === 0) throw new ValidationError(`${label}: добавьте хотя бы одно окно`);
+  return windows;
+}
+
+export function normalizeExceptions(value: unknown): DateException[] {
+  if (!Array.isArray(value)) throw new ValidationError("Исключения переданы неверно");
+  if (value.length > 366) throw new ValidationError("Слишком много исключений — не больше 366");
+  const result: DateException[] = [];
+  const seen = new Set<string>();
+  for (const raw of value) {
+    if (!isRecord(raw)) throw new ValidationError("Исключение заполнено неверно");
+    const date = cleanString(raw.date, "Дата исключения", 10, true);
+    if (!isDateValue(date)) throw new ValidationError("Дата исключения — в формате ГГГГ-ММ-ДД");
+    if (seen.has(date)) throw new ValidationError(`Дата ${date} указана дважды`);
+    seen.add(date);
+    const closed = raw.closed === true;
+    const note = cleanString(raw.note, "Заметка к исключению", 200);
+    const windows = closed ? [] : parseWindows(raw.windows, `Исключение ${date}`, true);
+    result.push({ date, closed, windows, note });
+  }
+  return result.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+export function normalizeScheduleInput(input: unknown, existingExceptions: DateException[] = []): ScheduleInput {
   if (!isRecord(input)) throw new ValidationError("Расписание не передано");
   const rawSchedule = input.schedule;
   if (!isRecord(rawSchedule)) throw new ValidationError("Расписание не передано");
@@ -473,23 +600,7 @@ export function normalizeScheduleInput(input: unknown): ScheduleInput {
     const rawDay = rawSchedule[key];
     if (!isRecord(rawDay)) throw new ValidationError(`Нет дня «${label}» в расписании`);
     const enabled = rawDay.enabled === true;
-    const rawWindows = Array.isArray(rawDay.windows) ? rawDay.windows : [];
-    const windows: TimeWindow[] = [];
-    for (const rawWindow of rawWindows) {
-      if (!isRecord(rawWindow)) throw new ValidationError(`Окно в дне «${label}» заполнено неверно`);
-      const start = cleanString(rawWindow.start, "Начало окна", 5, true);
-      const end = cleanString(rawWindow.end, "Конец окна", 5, true);
-      if (!isTime(start) || !isTime(end)) throw new ValidationError(`Время в дне «${label}» — в формате ЧЧ:ММ`);
-      if (end <= start) throw new ValidationError(`В дне «${label}» конец окна должен быть позже начала`);
-      windows.push({ start, end });
-    }
-    windows.sort((a, b) => a.start.localeCompare(b.start));
-    for (let index = 1; index < windows.length; index += 1) {
-      if (windows[index]!.start < windows[index - 1]!.end) {
-        throw new ValidationError(`В дне «${label}» окна пересекаются`);
-      }
-    }
-    if (enabled && windows.length === 0) throw new ValidationError(`Включённый день «${label}» должен иметь хотя бы одно окно`);
+    const windows = parseWindows(rawDay.windows, `День «${label}»`, enabled);
     schedule[key] = { enabled, windows };
   }
 
@@ -504,18 +615,31 @@ export function normalizeScheduleInput(input: unknown): ScheduleInput {
   if (!TIMEZONES.includes(timezone)) throw new ValidationError("Неизвестный часовой пояс");
   const currency = cleanString(rawSettings.currency, "Валюта", 4, true);
   if (!currency) throw new ValidationError("Укажите знак валюты");
+  const telegramChatId = cleanString(rawSettings.telegramChatId, "Telegram chat_id", 64);
+  if (telegramChatId && !/^@?[A-Za-z0-9_-]{1,64}$/.test(telegramChatId)) {
+    throw new ValidationError("Telegram chat_id: цифры, @ или минус в начале");
+  }
 
   return {
     schedule,
-    settings: { slotStepMinutes: step, leadTimeMinutes: lead, horizonDays: horizon, timezone, currency },
+    settings: {
+      slotStepMinutes: step,
+      leadTimeMinutes: lead,
+      horizonDays: horizon,
+      timezone,
+      currency,
+      notifyOnBooking: rawSettings.notifyOnBooking !== false,
+      telegramChatId,
+    },
+    exceptions: input.exceptions === undefined ? existingExceptions : normalizeExceptions(input.exceptions),
   };
 }
 
 export function saveSchedule(id: string, input: unknown): Client {
   const existing = getClient(id);
   if (!existing) throw new ValidationError("Клиент не найден");
-  const { schedule, settings } = normalizeScheduleInput(input);
-  const updated: Client = { ...existing, schedule, settings, updatedAt: new Date().toISOString() };
+  const { schedule, settings, exceptions } = normalizeScheduleInput(input, existing.exceptions);
+  const updated: Client = { ...existing, schedule, settings, exceptions, updatedAt: new Date().toISOString() };
   mutate((clients) => {
     const index = clients.findIndex((client) => client.id === id);
     if (index >= 0) clients[index] = updated;
@@ -608,4 +732,89 @@ export function deleteService(clientId: string, serviceId: string, hasFutureBook
 
 export function getService(clientId: string, serviceId: string): Service | undefined {
   return getClient(clientId)?.services.find((service) => service.id === serviceId);
+}
+
+// --- Мастера ---------------------------------------------------------------
+
+export function activeMasters(client: Client): Master[] {
+  return client.masters.filter((master) => master.active);
+}
+
+export function getMaster(clientId: string, masterId: string): Master | undefined {
+  return getClient(clientId)?.masters.find((master) => master.id === masterId);
+}
+
+export function createMaster(clientId: string, input: MasterInput): { client: Client; master: Master } {
+  const existing = getClient(clientId);
+  if (!existing) throw new ValidationError("Клиент не найден");
+  if (existing.masters.length >= 20) throw new ValidationError("Мастеров уже 20 — больше не поддерживается");
+  const name = cleanString(input.name, "Имя мастера", 80, true);
+  const now = new Date().toISOString();
+  const master: Master = {
+    id: `mst-${randomBytes(3).toString("hex")}`,
+    name,
+    active: input.active !== false,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const updated: Client = { ...existing, masters: [...existing.masters, master], updatedAt: now };
+  mutate((clients) => {
+    const index = clients.findIndex((client) => client.id === clientId);
+    if (index >= 0) clients[index] = updated;
+  });
+  return { client: updated, master };
+}
+
+export function updateMaster(clientId: string, masterId: string, input: MasterInput): Client {
+  const existing = getClient(clientId);
+  if (!existing) throw new ValidationError("Клиент не найден");
+  const master = existing.masters.find((item) => item.id === masterId);
+  if (!master) throw new ValidationError("Мастер не найден");
+  const updatedMaster: Master = {
+    ...master,
+    name: input.name === undefined ? master.name : cleanString(input.name, "Имя мастера", 80, true),
+    active: input.active === undefined ? master.active : input.active !== false,
+    updatedAt: new Date().toISOString(),
+  };
+  const updated: Client = {
+    ...existing,
+    masters: existing.masters.map((item) => (item.id === masterId ? updatedMaster : item)),
+    updatedAt: updatedMaster.updatedAt,
+  };
+  mutate((clients) => {
+    const index = clients.findIndex((client) => client.id === clientId);
+    if (index >= 0) clients[index] = updated;
+  });
+  return updated;
+}
+
+/** Мастера с будущими записями не удаляем: сначала их нужно перенести или отменить. */
+export function deleteMaster(clientId: string, masterId: string, hasFutureBookings: boolean): Client {
+  const existing = getClient(clientId);
+  if (!existing) throw new ValidationError("Клиент не найден");
+  if (!existing.masters.some((item) => item.id === masterId)) throw new ValidationError("Мастер не найден");
+  if (hasFutureBookings) {
+    throw new ValidationError("У мастера есть будущие записи — сначала перенесите или отмените их");
+  }
+  const updated: Client = {
+    ...existing,
+    masters: existing.masters.filter((item) => item.id !== masterId),
+    updatedAt: new Date().toISOString(),
+  };
+  mutate((clients) => {
+    const index = clients.findIndex((client) => client.id === clientId);
+    if (index >= 0) clients[index] = updated;
+  });
+  return updated;
+}
+
+export function markNotificationsSeen(clientId: string): Client {
+  const existing = getClient(clientId);
+  if (!existing) throw new ValidationError("Клиент не найден");
+  const updated: Client = { ...existing, notificationsSeenAt: new Date().toISOString() };
+  mutate((clients) => {
+    const index = clients.findIndex((client) => client.id === clientId);
+    if (index >= 0) clients[index] = updated;
+  });
+  return updated;
 }

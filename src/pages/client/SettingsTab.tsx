@@ -29,14 +29,27 @@ export function SettingsTab({
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [passwordSaved, setPasswordSaved] = useState(false);
 
+  const [telegramChatId, setTelegramChatId] = useState(client.settings.telegramChatId);
+  const [notifyOnBooking, setNotifyOnBooking] = useState(client.settings.notifyOnBooking);
+  const [notifyBusy, setNotifyBusy] = useState(false);
+  const [notifyError, setNotifyError] = useState<string | null>(null);
+  const [notifySaved, setNotifySaved] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const publicLink = `${window.location.origin}${window.location.pathname}#/book/${encodeURIComponent(client.id)}`;
+  const telegramReady = agents.some((agent) => agent.telegram.state === "ready");
+
   useEffect(() => {
     setName(client.name);
     setOwnerName(client.ownerName);
     setContact(client.contact);
     setNote(client.note);
     setActive(client.active);
+    setTelegramChatId(client.settings.telegramChatId);
+    setNotifyOnBooking(client.settings.notifyOnBooking);
     setSaved(false);
-  }, [client.updatedAt, client.name, client.ownerName, client.contact, client.note, client.active]);
+    setNotifySaved(false);
+  }, [client.updatedAt, client.name, client.ownerName, client.contact, client.note, client.active, client.settings]);
 
   async function saveProfile(event: FormEvent) {
     event.preventDefault();
@@ -86,6 +99,50 @@ export function SettingsTab({
     }
   }
 
+  async function saveNotifications(event: FormEvent) {
+    event.preventDefault();
+    if (notifyBusy) return;
+    setNotifyBusy(true);
+    setNotifyError(null);
+    setNotifySaved(false);
+    try {
+      await ws.saveSchedule({
+        schedule: client.schedule,
+        settings: { ...client.settings, notifyOnBooking, telegramChatId: telegramChatId.trim() },
+        exceptions: client.exceptions,
+      });
+      await onChanged();
+      setNotifySaved(true);
+    } catch (err) {
+      setNotifyError(err instanceof ApiError ? err.message : "Не удалось сохранить уведомления");
+    } finally {
+      setNotifyBusy(false);
+    }
+  }
+
+  async function testNotification() {
+    if (notifyBusy) return;
+    setNotifyBusy(true);
+    setNotifyError(null);
+    try {
+      await ws.testNotification();
+      setNotifySaved(true);
+    } catch (err) {
+      setNotifyError(err instanceof ApiError ? err.message : "Не удалось отправить проверку");
+    } finally {
+      setNotifyBusy(false);
+    }
+  }
+
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(publicLink);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      window.prompt("Скопируйте ссылку", publicLink);
+    }
+  }
   return (
     <section className="tab-section">
       <div className="tab-head">
@@ -153,6 +210,64 @@ export function SettingsTab({
         </form>
 
         <div className="settings-side">
+          <div className="panel public-link-panel">
+            <div className="panel-head">
+              <h3>Онлайн-запись</h3>
+            </div>
+            <p className="panel-note">Ссылка для клиентов: они сами выберут услугу, мастера и свободное время.</p>
+            <a className="public-link" href={publicLink} target="_blank" rel="noreferrer">{publicLink}</a>
+            <div className="panel-actions">
+              <button className="btn btn-ghost" type="button" onClick={copyLink}>{copied ? "Скопировано" : "Скопировать"}</button>
+              <a className="btn btn-ghost" href={publicLink} target="_blank" rel="noreferrer">Открыть</a>
+            </div>
+          </div>
+
+          <form className="panel form-panel" onSubmit={saveNotifications}>
+            <div className="panel-head">
+              <h3>Уведомления о записях</h3>
+            </div>
+
+            <label className="toggle-row">
+              <span className="toggle-text">
+                <strong>Сообщать о новой записи</strong>
+                <small>В панели счётчик новых записей виден всегда</small>
+              </span>
+              <input type="checkbox" checked={notifyOnBooking} onChange={(event) => setNotifyOnBooking(event.target.checked)} />
+            </label>
+
+            <label className="field">
+              <span>Telegram chat_id владельца</span>
+              <input
+                maxLength={64}
+                value={telegramChatId}
+                onChange={(event) => setTelegramChatId(event.target.value)}
+                placeholder="например, 123456789"
+              />
+              <small>
+                {telegramReady
+                  ? "Узнать свой ID можно у @userinfobot. Отправляем через бота вашего ИИ-секретаря."
+                  : "Сначала подключите Telegram-бота агенту — уведомления пойдут через него."}
+              </small>
+            </label>
+
+            {notifyError && <div className="form-error" role="alert">{notifyError}</div>}
+
+            <div className="panel-actions">
+              <button className="btn btn-primary" type="submit" disabled={notifyBusy}>
+                {notifyBusy ? "Сохраняем…" : "Сохранить"}
+              </button>
+              <button
+                className="btn btn-ghost"
+                type="button"
+                onClick={testNotification}
+                disabled={notifyBusy || !telegramReady || !telegramChatId.trim()}
+              >
+                Проверить
+              </button>
+              {notifySaved && <span className="saved-hint">Готово</span>}
+            </div>
+          </form>
+
           <form className="panel form-panel" onSubmit={savePassword}>
             <div className="panel-head">
               <h3>{mode === "admin" ? "Сбросить пароль" : "Сменить пароль"}</h3>

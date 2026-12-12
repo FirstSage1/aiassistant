@@ -73,6 +73,7 @@ export function plural(count: number, one: string, few: string, many: string): s
 export const SOURCE_LABELS: Record<string, string> = {
   ai: "ИИ-секретарь",
   panel: "Вручную",
+  public: "Онлайн-запись",
 };
 
 export function sourceLabel(source: string): string {

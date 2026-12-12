@@ -126,6 +126,8 @@ export interface ClientSettings {
   horizonDays: number;
   timezone: string;
   currency: string;
+  notifyOnBooking: boolean;
+  telegramChatId: string;
 }
 
 /** Часовые пояса, которые принимает сервер. */
@@ -163,6 +165,21 @@ export interface Service {
   updatedAt: string;
 }
 
+export interface Master {
+  id: string;
+  name: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DateException {
+  date: string;
+  closed: boolean;
+  windows: TimeWindow[];
+  note: string;
+}
+
 export interface ClientProfile {
   id: string;
   name: string;
@@ -173,7 +190,10 @@ export interface ClientProfile {
   active: boolean;
   settings: ClientSettings;
   schedule: WeeklySchedule;
+  masters: Master[];
+  exceptions: DateException[];
   services: Service[];
+  notificationsSeenAt: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -202,10 +222,12 @@ export interface Booking {
   date: string;
   start: string;
   end: string;
+  masterId: string;
+  masterName: string;
   customerName: string;
   customerPhone: string;
   comment: string;
-  source: "ai" | "panel";
+  source: "ai" | "panel" | "public";
   status: "active" | "cancelled";
   createdAt: string;
   updatedAt: string;
@@ -222,7 +244,27 @@ export interface Availability {
   service: { id: string; name: string; durationMinutes: number; price: number };
   windows: TimeWindow[];
   slots: Slot[];
+  masters: { id: string; name: string }[];
   settings: ClientSettings;
+}
+
+export interface NotificationItem {
+  id: string;
+  date: string;
+  start: string;
+  customerName: string;
+  customerPhone: string;
+  serviceName: string;
+  masterName: string;
+  source: Booking["source"];
+  createdAt: string;
+}
+
+export interface Notifications {
+  unseen: number;
+  items: NotificationItem[];
+  seenAt: string;
+  telegram: { enabled: boolean; chatId: string; agentReady: boolean };
 }
 
 export interface ClientSummary {
@@ -234,6 +276,7 @@ export interface ClientSummary {
   note: string;
   active: boolean;
   servicesCount: number;
+  mastersCount: number;
   upcoming: number;
   nextBooking?: { date: string; start: string; customerName: string; serviceName: string };
   agents: { id: string; name: string; emoji: string }[];
@@ -260,15 +303,22 @@ export interface ServiceInput {
 export interface ScheduleSaveInput {
   schedule: WeeklySchedule;
   settings: ClientSettings;
+  exceptions: DateException[];
 }
 
 export interface BookingInput {
   serviceId: string;
   date: string;
   start: string;
+  masterId?: string;
   customerName: string;
   customerPhone: string;
   comment: string;
+}
+
+export interface MasterInput {
+  name: string;
+  active: boolean;
 }
 
 /** Общий набор методов панели: одинаковый у клиента и у админа. */
@@ -279,11 +329,18 @@ export interface WorkspaceApi {
   createService: (input: ServiceInput) => Promise<{ service: Service; client: ClientProfile }>;
   updateService: (id: string, input: ServiceInput) => Promise<{ service: Service; client: ClientProfile }>;
   deleteService: (id: string) => Promise<{ client: ClientProfile }>;
+  createMaster: (input: MasterInput) => Promise<{ master: Master; client: ClientProfile }>;
+  updateMaster: (id: string, input: MasterInput) => Promise<{ client: ClientProfile }>;
+  deleteMaster: (id: string) => Promise<{ client: ClientProfile }>;
   saveSchedule: (input: ScheduleSaveInput) => Promise<{ client: ClientProfile }>;
-  availability: (date: string, serviceId: string) => Promise<Availability>;
+  availability: (date: string, serviceId: string, masterId?: string, excludeId?: string) => Promise<Availability>;
   listBookings: (from: string, to: string) => Promise<{ bookings: Booking[] }>;
   createBooking: (input: BookingInput) => Promise<{ booking: Booking }>;
+  updateBooking: (id: string, input: Partial<BookingInput>) => Promise<{ booking: Booking }>;
   cancelBooking: (id: string) => Promise<{ booking: Booking }>;
+  notifications: () => Promise<Notifications>;
+  markNotificationsSeen: () => Promise<{ ok: boolean; seenAt: string }>;
+  testNotification: () => Promise<{ ok: boolean }>;
 }
 
 export const API_BASE = (import.meta.env.VITE_API_BASE ?? "").replace(/\/+$/, "");
@@ -347,16 +404,91 @@ function workspace(base: string): WorkspaceApi {
     updateService: (id, input) =>
       json<{ service: Service; client: ClientProfile }>(`/services/${encodeURIComponent(id)}`, { method: "PUT", body: input }),
     deleteService: (id) => json<{ client: ClientProfile }>(`/services/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    createMaster: (input) => json<{ master: Master; client: ClientProfile }>("/masters", { method: "POST", body: input }),
+    updateMaster: (id, input) => json<{ client: ClientProfile }>(`/masters/${encodeURIComponent(id)}`, { method: "PUT", body: input }),
+    deleteMaster: (id) => json<{ client: ClientProfile }>(`/masters/${encodeURIComponent(id)}`, { method: "DELETE" }),
     saveSchedule: (input) => json<{ client: ClientProfile }>("/schedule", { method: "PUT", body: input }),
-    availability: (date, serviceId) =>
-      json<Availability>(`/availability?date=${encodeURIComponent(date)}&serviceId=${encodeURIComponent(serviceId)}`),
+    availability: (date, serviceId, masterId, excludeId) =>
+      json<Availability>(
+        `/availability?date=${encodeURIComponent(date)}&serviceId=${encodeURIComponent(serviceId)}${
+          masterId ? `&masterId=${encodeURIComponent(masterId)}` : ""
+        }${excludeId ? `&exclude=${encodeURIComponent(excludeId)}` : ""}`,
+      ),
     listBookings: (from, to) =>
       json<{ bookings: Booking[] }>(`/bookings?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
     createBooking: (input) => json<{ booking: Booking }>("/bookings", { method: "POST", body: input }),
+    updateBooking: (id, input) =>
+      json<{ booking: Booking }>(`/bookings/${encodeURIComponent(id)}`, { method: "PATCH", body: input }),
     cancelBooking: (id) =>
       json<{ booking: Booking }>(`/bookings/${encodeURIComponent(id)}`, { method: "PATCH", body: { status: "cancelled" } }),
+    notifications: () => json<Notifications>("/notifications"),
+    markNotificationsSeen: () => json<{ ok: boolean; seenAt: string }>("/notifications/seen", { method: "POST" }),
+    testNotification: () => json<{ ok: boolean }>("/notifications/test", { method: "POST" }),
   };
 }
+
+// --- Публичная онлайн-запись ----------------------------------------------
+
+export interface PublicService {
+  id: string;
+  name: string;
+  description: string;
+  durationMinutes: number;
+  price: number;
+}
+
+export interface PublicInfo {
+  business: { id: string; name: string; contact: string; currency: string; timezone: string };
+  enabled: boolean;
+  services: PublicService[];
+  masters: { id: string; name: string }[];
+  booking: { today: string; lastDate: string; leadTimeMinutes: number; slotStepMinutes: number };
+}
+
+export interface PublicSlots {
+  date: string;
+  service: { id: string; name: string; durationMinutes: number; price: number };
+  windows: TimeWindow[];
+  slots: Slot[];
+  masters: { id: string; name: string }[];
+}
+
+export interface PublicBooking {
+  id: string;
+  date: string;
+  start: string;
+  end: string;
+  serviceName: string;
+  masterName: string;
+  price: number;
+  customerName: string;
+}
+
+export interface PublicBookingInput {
+  serviceId: string;
+  date: string;
+  start: string;
+  masterId?: string;
+  customerName: string;
+  customerPhone: string;
+  comment: string;
+  website: string;
+}
+
+export const publicApi = {
+  info: (clientId: string) => request<PublicInfo>(`/api/public/${encodeURIComponent(clientId)}`),
+  slots: (clientId: string, date: string, serviceId: string, masterId?: string) =>
+    request<PublicSlots>(
+      `/api/public/${encodeURIComponent(clientId)}/slots?date=${encodeURIComponent(date)}&serviceId=${encodeURIComponent(serviceId)}${
+        masterId ? `&masterId=${encodeURIComponent(masterId)}` : ""
+      }`,
+    ),
+  book: (clientId: string, input: PublicBookingInput) =>
+    request<{ booking: PublicBooking }>(`/api/public/${encodeURIComponent(clientId)}/bookings`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+};
 
 export const api = {
   me: () => request<{ user: SessionUser | null }>("/api/auth/me"),

@@ -9,28 +9,41 @@ import {
 } from "../../api";
 import { formatDateRu, money, shiftDate, sourceLabel, todayIn, weekdayRu } from "./utils";
 
-function BookingForm({
-  slot,
-  date,
-  service,
+function endOf(start: string, durationMinutes: number): string {
+  const [hours, minutes] = start.split(":").map(Number);
+  const total = (hours ?? 0) * 60 + (minutes ?? 0) + durationMinutes;
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function BookingEditor({
+  booking,
+  initial,
   client,
   ws,
   onClose,
   onSaved,
 }: {
-  slot: string;
-  date: string;
-  service: Service;
+  booking?: Booking;
+  initial: { date: string; serviceId: string; start: string; masterId: string };
   client: ClientProfile;
   ws: WorkspaceApi;
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
-  const [name, setName] = useState("");
-  const [phone, setPhone] = useState("");
-  const [comment, setComment] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const activeServices = client.services.filter((service) => service.active);
+  const editorServices = client.services.filter((service) => service.active || service.id === booking?.serviceId);
+  const masters = client.masters.filter((master) => master.active);
+  const [serviceId, setServiceId] = useState(initial.serviceId);
+  const [date, setDate] = useState(initial.date);
+  const [start, setStart] = useState(initial.start);
+  const [masterId, setMasterId] = useState(initial.masterId);
+  const [name, setName] = useState(booking?.customerName ?? "");
+  const [phone, setPhone] = useState(booking?.customerPhone ?? "");
+  const [comment, setComment] = useState(booking?.comment ?? "");
+  const [availability, setAvailability] = useState<Availability | null>(null);
+  const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -40,9 +53,46 @@ function BookingForm({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  useEffect(() => {
+    if (!serviceId || !date) return;
+    let cancelled = false;
+    setLoading(true);
+    ws.availability(date, serviceId, masterId || undefined, booking?.id)
+      .then((result) => {
+        if (!cancelled) setAvailability(result);
+      })
+      .catch(() => {
+        if (!cancelled) setAvailability(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ws, date, serviceId, masterId, booking?.id]);
+
+  const service = client.services.find((item) => item.id === serviceId);
+  const slotOptions = availability?.slots.map((item) => item.start) ?? [];
+  const isCurrentSlot =
+    booking &&
+    booking.date === date &&
+    booking.serviceId === serviceId &&
+    booking.start === start &&
+    (booking.masterId || "") === (masterId || "");
+  const visibleSlots = isCurrentSlot && !slotOptions.includes(start) ? [start, ...slotOptions] : slotOptions;
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (busy) return;
+    if (!serviceId) {
+      setError("Выберите услугу");
+      return;
+    }
+    if (!start) {
+      setError("Выберите свободное время");
+      return;
+    }
     if (!name.trim() || !phone.trim()) {
       setError("Нужны имя и телефон — по ним вы найдёте клиента");
       return;
@@ -50,59 +100,101 @@ function BookingForm({
     setBusy(true);
     setError(null);
     try {
-      await ws.createBooking({
-        serviceId: service.id,
+      const payload = {
+        serviceId,
         date,
-        start: slot,
+        start,
+        masterId,
         customerName: name.trim(),
         customerPhone: phone.trim(),
         comment: comment.trim(),
-      });
+      };
+      if (booking) await ws.updateBooking(booking.id, payload);
+      else await ws.createBooking(payload);
       await onSaved();
       onClose();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Не удалось создать запись");
+      setError(err instanceof ApiError ? err.message : "Не удалось сохранить запись");
       setBusy(false);
     }
   }
 
-  const end = (() => {
-    const [hours, minutes] = slot.split(":").map(Number);
-    const total = (hours ?? 0) * 60 + (minutes ?? 0) + service.durationMinutes;
-    return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
-  })();
-
   return (
     <div className="modal-overlay" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div className="modal modal-small" role="dialog" aria-modal="true" aria-label="Новая запись">
+      <div className="modal modal-wide" role="dialog" aria-modal="true" aria-label={booking ? "Изменить запись" : "Новая запись"}>
         <div className="modal-head">
           <div>
-            <h2>Записать клиента</h2>
-            <p>{formatDateRu(date)}, {slot}–{end}</p>
+            <h2>{booking ? "Изменить запись" : "Записать клиента"}</h2>
+            <p>{formatDateRu(date)}{start ? `, ${start}–${endOf(start, service?.durationMinutes ?? 0)}` : ""}</p>
           </div>
           <button className="icon-btn" type="button" onClick={onClose} aria-label="Закрыть">✕</button>
         </div>
         <form className="modal-body" onSubmit={submit}>
-          <div className="booking-summary">
-            <strong>{service.name}</strong>
-            <span>{money(service.price, client.settings.currency)} · {service.durationMinutes} мин</span>
+          <div className="form-row">
+            <label className="field">
+              <span>Услуга</span>
+              <select value={serviceId} onChange={(event) => { setServiceId(event.target.value); setStart(""); }}>
+                {editorServices.length === 0 && <option value="">нет активных услуг</option>}
+                {editorServices.map((item) => (
+                  <option value={item.id} key={item.id}>{item.name} · {item.durationMinutes} мин</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>Дата</span>
+              <input
+                type="date"
+                value={date}
+                min={todayIn(client.settings.timezone)}
+                max={shiftDate(todayIn(client.settings.timezone), client.settings.horizonDays)}
+                onChange={(event) => { setDate(event.target.value); setStart(""); }}
+              />
+            </label>
+            {masters.length > 0 && (
+              <label className="field">
+                <span>Мастер</span>
+                <select value={masterId} onChange={(event) => { setMasterId(event.target.value); setStart(""); }}>
+                  <option value="">Любой свободный</option>
+                  {masters.map((master) => (
+                    <option value={master.id} key={master.id}>{master.name}</option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
 
-          <label className="field">
-            <span>Имя клиента</span>
-            <input autoFocus maxLength={80} value={name} onChange={(event) => setName(event.target.value)} placeholder="Например, Анна" />
-          </label>
+          <div className="field">
+            <span>Время</span>
+            {loading ? (
+              <p className="panel-empty">Считаем свободные окна…</p>
+            ) : visibleSlots.length === 0 ? (
+              <p className="panel-empty">Свободных окон нет — выберите другую дату или мастера.</p>
+            ) : (
+              <div className="slot-grid slot-grid-compact">
+                {visibleSlots.map((time) => (
+                  <button
+                    className={`slot-chip${start === time ? " slot-chip-active" : ""}`}
+                    type="button"
+                    key={time}
+                    onClick={() => setStart(time)}
+                  >
+                    {time}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
 
-          <label className="field">
-            <span>Телефон</span>
-            <input
-              type="tel"
-              maxLength={40}
-              value={phone}
-              onChange={(event) => setPhone(event.target.value)}
-              placeholder="+7 900 000-00-00"
-            />
-          </label>
+          <div className="form-row form-row-equal">
+            <label className="field">
+              <span>Имя клиента</span>
+              <input autoFocus maxLength={80} value={name} onChange={(event) => setName(event.target.value)} placeholder="Например, Анна" />
+            </label>
+            <label className="field">
+              <span>Телефон</span>
+              <input type="tel" maxLength={40} value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="+7 900 000-00-00" />
+            </label>
+          </div>
 
           <label className="field">
             <span>Комментарий</span>
@@ -112,16 +204,25 @@ function BookingForm({
               value={comment}
               onChange={(event) => setComment(event.target.value)}
               placeholder="Пожелания, детали — необязательно"
-              style={{ minHeight: 64 }}
+              style={{ minHeight: 60 }}
             />
           </label>
+
+          {service && (
+            <div className="booking-summary">
+              <strong>{service.name}</strong>
+              <span>{money(service.price, client.settings.currency)} · {service.durationMinutes} мин</span>
+            </div>
+          )}
 
           {error && <div className="form-error" role="alert">{error}</div>}
 
           <div className="modal-actions">
             <div className="spacer" />
             <button className="btn btn-ghost" type="button" onClick={onClose} disabled={busy}>Отмена</button>
-            <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? "Записываем…" : "Записать"}</button>
+            <button className="btn btn-primary" type="submit" disabled={busy}>
+              {busy ? "Сохраняем…" : booking ? "Сохранить" : "Записать"}
+            </button>
           </div>
         </form>
       </div>
@@ -133,27 +234,41 @@ export function BookingsTab({
   ws,
   client,
   onChanged,
+  onSeen,
 }: {
   ws: WorkspaceApi;
   client: ClientProfile;
   onChanged: () => Promise<void>;
+  onSeen: () => Promise<void>;
 }) {
   const timezone = client.settings.timezone;
   const today = todayIn(timezone);
   const [date, setDate] = useState(today);
   const [serviceId, setServiceId] = useState(() => client.services.find((service) => service.active)?.id ?? "");
+  const [masterId, setMasterId] = useState("");
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [availability, setAvailability] = useState<Availability | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [slot, setSlot] = useState<string | null>(null);
+  const [creating, setCreating] = useState<{ start: string; masterId: string } | null>(null);
+  const [editing, setEditing] = useState<Booking | null>(null);
 
   const activeServices = client.services.filter((service) => service.active);
+  const activeMasters = client.masters.filter((master) => master.active);
+  const service = client.services.find((item) => item.id === serviceId);
 
   useEffect(() => {
-    if (serviceId && client.services.some((service) => service.id === serviceId)) return;
-    setServiceId(client.services.find((service) => service.active)?.id ?? "");
+    void onSeen();
+  }, [onSeen]);
+
+  useEffect(() => {
+    if (serviceId && client.services.some((item) => item.id === serviceId)) return;
+    setServiceId(client.services.find((item) => item.active)?.id ?? "");
   }, [client.services, serviceId]);
+
+  useEffect(() => {
+    if (masterId && !client.masters.some((master) => master.id === masterId && master.active)) setMasterId("");
+  }, [client.masters, masterId]);
 
   const loadBookings = useCallback(async () => {
     try {
@@ -171,19 +286,17 @@ export function BookingsTab({
       return;
     }
     try {
-      setAvailability(await ws.availability(date, serviceId));
+      setAvailability(await ws.availability(date, serviceId, masterId || undefined));
     } catch (err) {
       setAvailability(null);
       setError(err instanceof ApiError ? err.message : "Не удалось загрузить свободные окна");
     }
-  }, [ws, date, serviceId]);
+  }, [ws, date, serviceId, masterId]);
 
   useEffect(() => {
     setLoading(true);
     void Promise.all([loadBookings(), loadAvailability()]).finally(() => setLoading(false));
   }, [loadBookings, loadAvailability]);
-
-  const service = client.services.find((item) => item.id === serviceId);
 
   async function reload() {
     await Promise.all([loadBookings(), loadAvailability()]);
@@ -208,8 +321,8 @@ export function BookingsTab({
         <div>
           <h2>Записи</h2>
           <p>
-            Свободные окна дня и кто уже записан. Сюда попадают записи ИИ-секретаря из чатов, Telegram и ВКонтакте —
-            и те, что вы добавите вручную.
+            Свободные окна дня и кто уже записан. Сюда попадают записи ИИ-секретаря, онлайн-записи и те,
+            что вы добавили вручную.
           </p>
         </div>
       </div>
@@ -243,6 +356,18 @@ export function BookingsTab({
             ))}
           </select>
         </label>
+
+        {activeMasters.length > 0 && (
+          <label className="field field-inline">
+            <span>Мастер</span>
+            <select value={masterId} onChange={(event) => setMasterId(event.target.value)}>
+              <option value="">Любой свободный</option>
+              {activeMasters.map((master) => (
+                <option value={master.id} key={master.id}>{master.name}</option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
 
       {error && <div className="form-error" role="alert">{error}</div>}
@@ -271,12 +396,18 @@ export function BookingsTab({
               <p className="panel-empty">В этот день бизнес не работает — выберите другой день.</p>
             ) : availability && availability.windows.length > 0 && availability.slots.length === 0 ? (
               <p className="panel-empty">
-                Свободных окон нет: всё занято или время уже прошло. Выберите другой день или услугу.
+                Свободных окон нет: всё занято или время уже прошло. Выберите другой день, услугу или мастера.
               </p>
             ) : (
               <div className="slot-grid">
                 {(availability?.slots ?? []).map((item) => (
-                  <button className="slot-chip" type="button" key={item.start} onClick={() => setSlot(item.start)} title="Записать на это время">
+                  <button
+                    className="slot-chip"
+                    type="button"
+                    key={item.start}
+                    onClick={() => setCreating({ start: item.start, masterId })}
+                    title="Записать на это время"
+                  >
                     {item.start}
                   </button>
                 ))}
@@ -306,6 +437,7 @@ export function BookingsTab({
                     <div className="booking-time">
                       <strong>{booking.start}</strong>
                       <span>{booking.end}</span>
+                      {booking.masterName && <span className="booking-master">{booking.masterName}</span>}
                     </div>
                     <div className="booking-main">
                       <strong>{booking.customerName}</strong>
@@ -317,6 +449,9 @@ export function BookingsTab({
                       <span className={`chip ${booking.source === "ai" ? "chip-ai" : "chip-muted"}`}>
                         {sourceLabel(booking.source)}
                       </span>
+                      <button className="btn btn-ghost btn-small" type="button" onClick={() => setEditing(booking)}>
+                        Изменить
+                      </button>
                       <button className="icon-btn" type="button" onClick={() => cancel(booking)} aria-label="Отменить запись" title="Отменить запись">
                         ✕
                       </button>
@@ -329,14 +464,23 @@ export function BookingsTab({
         </div>
       )}
 
-      {slot && service && (
-        <BookingForm
-          slot={slot}
-          date={date}
-          service={service}
+      {creating && service && (
+        <BookingEditor
+          initial={{ date, serviceId, start: creating.start, masterId: creating.masterId }}
           client={client}
           ws={ws}
-          onClose={() => setSlot(null)}
+          onClose={() => setCreating(null)}
+          onSaved={reload}
+        />
+      )}
+
+      {editing && (
+        <BookingEditor
+          booking={editing}
+          initial={{ date: editing.date, serviceId: editing.serviceId, start: editing.start, masterId: editing.masterId }}
+          client={client}
+          ws={ws}
+          onClose={() => setEditing(null)}
           onSaved={reload}
         />
       )}

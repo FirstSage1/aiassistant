@@ -27,6 +27,7 @@ import {
 } from "./auth.js";
 import { authenticateClient, getClient } from "./clients.js";
 import { registerAdminClients, registerWorkspaceRoutes } from "./client-api.js";
+import { registerPublicApi } from "./public-api.js";
 import { getHandler, getStorage, disposeAgent, flushAll, closeAll } from "./chat.js";
 import {
   statusOf,
@@ -231,6 +232,7 @@ app.delete("/api/admin/agents/:id", async (c) => {
 
 registerWorkspaceRoutes(app, "/api/admin/clients/:clientId", (c) => c.req.param("clientId") ?? "", true);
 registerWorkspaceRoutes(app, "/api/client", (c) => clientFromContext(c)?.clientId ?? "", false);
+registerPublicApi(app);
 
 registerAdminClients(app, async (_clientId, agentIds, c) => {
   // Клиента удалили: его агенты остаются, но перезапускаются уже без услуг и расписания.

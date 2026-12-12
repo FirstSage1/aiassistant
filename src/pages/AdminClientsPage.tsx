@@ -26,6 +26,9 @@ function ClientCard({
 
       <div className="chips">
         <span className="chip">{client.servicesCount} {plural(client.servicesCount, "услуга", "услуги", "услуг")}</span>
+        {client.mastersCount > 0 && (
+          <span className="chip">{client.mastersCount} {plural(client.mastersCount, "мастер", "мастера", "мастеров")}</span>
+        )}
         <span className="chip">{client.upcoming} {plural(client.upcoming, "запись", "записи", "записей")}</span>
         {client.agents.map((agent) => (
           <span className="chip chip-agent" key={agent.id}>{agent.emoji} {agent.name}</span>

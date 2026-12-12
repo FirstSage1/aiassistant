@@ -1,8 +1,9 @@
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import { getAgent } from "./agents.js";
-import { WEEKDAYS, ValidationError, getClient, type Client } from "./clients.js";
+import { WEEKDAYS, ValidationError, activeMasters, getClient, type Client } from "./clients.js";
 import { createBooking, freeSlots, isDate, todayIn, windowsFor } from "./bookings.js";
+import { notifyNewBooking } from "./notifications.js";
 
 /**
  * Инструменты ИИ-секретаря: сведения о бизнесе, свободные окна и запись.
@@ -49,6 +50,7 @@ export function bookingInstructions(client: Client): string {
     "- Если на дату нет окон, предложи ближайшую другую дату.",
     "- Если человек передумал или хочет отменить запись, скажи, что запись отменит администратор бизнеса: сам ничего не удаляй.",
     "- Не записывай человека без имени и телефона.",
+    "- Если у бизнеса несколько мастеров, не спрашивай, к какому записать: система сама выберет свободного мастера.",
     `Часовой пояс бизнеса: ${client.settings.timezone}.`,
   ].join("\n");
 }
@@ -79,6 +81,16 @@ export function createBookingTools(agentId: string): ToolSet {
               description: service.description,
             })),
           schedule: scheduleSummary(client),
+          masters: activeMasters(client).map((master) => master.name),
+          exceptions: client.exceptions
+            .filter((item) => item.date >= todayIn(client))
+            .slice(0, 8)
+            .map((item) => ({
+              date: item.date,
+              closed: item.closed,
+              windows: item.closed ? [] : item.windows.map((window) => `${window.start}–${window.end}`),
+              note: item.note,
+            })),
           bookingHorizonDays: client.settings.horizonDays,
           minimumLeadMinutes: client.settings.leadTimeMinutes,
         };
@@ -139,6 +151,7 @@ export function createBookingTools(agentId: string): ToolSet {
             comment,
             source: "ai",
           });
+          notifyNewBooking(client, booking);
           return {
             ok: true,
             booking: {
@@ -147,6 +160,7 @@ export function createBookingTools(agentId: string): ToolSet {
               date: booking.date,
               start: booking.start,
               end: booking.end,
+              masterName: booking.masterName,
               price: booking.price,
               priceLabel: money(client, booking.price),
               customerName: booking.customerName,

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { env } from "./env.js";
+import { writeFileAtomic } from "./atomic.js";
 import { getClient } from "./clients.js";
 
 export interface Agent {
@@ -90,11 +91,8 @@ function load(): Agent[] {
 }
 
 function save(agents: Agent[]): void {
-  fs.mkdirSync(env.dataDir, { recursive: true });
   const toFile: RegistryFile = { version: 1, agents };
-  const tmp = `${registryPath}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(toFile, null, 2), "utf8");
-  fs.renameSync(tmp, registryPath);
+  writeFileAtomic(registryPath, JSON.stringify(toFile, null, 2));
 }
 
 let agentsCache: Agent[] | null = null;

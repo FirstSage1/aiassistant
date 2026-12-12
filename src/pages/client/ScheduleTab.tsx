@@ -5,10 +5,12 @@ import {
   WEEKDAYS,
   type ClientProfile,
   type ClientSettings,
+  type DateException,
   type DaySchedule,
   type WorkspaceApi,
   type WeeklySchedule,
 } from "../../api";
+import { formatDateRu, todayIn, weekdayRu } from "./utils";
 
 function cloneSchedule(schedule: WeeklySchedule): WeeklySchedule {
   return Object.fromEntries(
@@ -17,6 +19,10 @@ function cloneSchedule(schedule: WeeklySchedule): WeeklySchedule {
       { enabled: schedule[key].enabled, windows: schedule[key].windows.map((window) => ({ ...window })) },
     ]),
   ) as WeeklySchedule;
+}
+
+function cloneExceptions(exceptions: DateException[]): DateException[] {
+  return exceptions.map((item) => ({ ...item, windows: item.windows.map((window) => ({ ...window })) }));
 }
 
 export function ScheduleTab({
@@ -30,6 +36,12 @@ export function ScheduleTab({
 }) {
   const [schedule, setSchedule] = useState<WeeklySchedule>(() => cloneSchedule(client.schedule));
   const [settings, setSettings] = useState<ClientSettings>(() => ({ ...client.settings }));
+  const [exceptions, setExceptions] = useState<DateException[]>(() => cloneExceptions(client.exceptions));
+  const [exceptionDate, setExceptionDate] = useState("");
+  const [exceptionClosed, setExceptionClosed] = useState(true);
+  const [exceptionStart, setExceptionStart] = useState("10:00");
+  const [exceptionEnd, setExceptionEnd] = useState("16:00");
+  const [exceptionNote, setExceptionNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -38,10 +50,11 @@ export function ScheduleTab({
   useEffect(() => {
     setSchedule(cloneSchedule(client.schedule));
     setSettings({ ...client.settings });
+    setExceptions(cloneExceptions(client.exceptions));
     setDirty(false);
     setSaved(false);
     setError(null);
-  }, [client.updatedAt, client.schedule, client.settings]);
+  }, [client.updatedAt, client.schedule, client.settings, client.exceptions]);
 
   function changeSchedule(next: WeeklySchedule) {
     setSchedule(next);
@@ -91,7 +104,7 @@ export function ScheduleTab({
     setBusy(true);
     setError(null);
     try {
-      await ws.saveSchedule({ schedule, settings });
+      await ws.saveSchedule({ schedule, settings, exceptions });
       await onChanged();
       setDirty(false);
       setSaved(true);
@@ -100,6 +113,35 @@ export function ScheduleTab({
     } finally {
       setBusy(false);
     }
+  }
+
+  function addException() {
+    if (!exceptionDate) {
+      setError("Выберите дату исключения");
+      return;
+    }
+    if (!exceptionClosed && exceptionEnd <= exceptionStart) {
+      setError("Конец окна должен быть позже начала");
+      return;
+    }
+    const next: DateException = {
+      date: exceptionDate,
+      closed: exceptionClosed,
+      windows: exceptionClosed ? [] : [{ start: exceptionStart, end: exceptionEnd }],
+      note: exceptionNote.trim(),
+    };
+    setExceptions((current) => [...current.filter((item) => item.date !== exceptionDate), next].sort((a, b) => a.date.localeCompare(b.date)));
+    setExceptionDate("");
+    setExceptionNote("");
+    setError(null);
+    setDirty(true);
+    setSaved(false);
+  }
+
+  function removeException(date: string) {
+    setExceptions((current) => current.filter((item) => item.date !== date));
+    setDirty(true);
+    setSaved(false);
   }
 
   const totals = useMemo(
@@ -244,6 +286,83 @@ export function ScheduleTab({
             </div>
           );
         })}
+      </div>
+
+      <div className="exceptions-block">
+        <div className="exceptions-head">
+          <div>
+            <h3>Исключения по датам</h3>
+            <p>Выходной, праздник или особые часы — на одну дату, поверх недельного расписания.</p>
+          </div>
+        </div>
+
+        <div className="exception-form">
+          <label className="field">
+            <span>Дата</span>
+            <input
+              type="date"
+              value={exceptionDate}
+              min={todayIn(settings.timezone)}
+              onChange={(event) => setExceptionDate(event.target.value)}
+            />
+          </label>
+          <label className="toggle-row exception-toggle">
+            <span className="toggle-text">
+              <strong>Выходной</strong>
+              <small>Записей в этот день нет</small>
+            </span>
+            <input type="checkbox" checked={exceptionClosed} onChange={(event) => setExceptionClosed(event.target.checked)} />
+          </label>
+          {!exceptionClosed && (
+            <div className="exception-window">
+              <input
+                type="time"
+                value={exceptionStart}
+                onChange={(event) => setExceptionStart(event.target.value)}
+                aria-label="Начало окна исключения"
+              />
+              <span className="window-dash">—</span>
+              <input
+                type="time"
+                value={exceptionEnd}
+                onChange={(event) => setExceptionEnd(event.target.value)}
+                aria-label="Конец окна исключения"
+              />
+            </div>
+          )}
+          <label className="field exception-note">
+            <span>Заметка</span>
+            <input
+              maxLength={200}
+              value={exceptionNote}
+              onChange={(event) => setExceptionNote(event.target.value)}
+              placeholder="Например, 8 Марта"
+            />
+          </label>
+          <button className="btn btn-ghost" type="button" onClick={addException}>+ Добавить</button>
+        </div>
+
+        {exceptions.length === 0 ? (
+          <p className="tab-note">Исключений нет — работаем по недельному расписанию.</p>
+        ) : (
+          <div className="exception-list">
+            {exceptions.map((item) => (
+              <div className="exception-row" key={item.date}>
+                <div>
+                  <strong>{formatDateRu(item.date)}</strong>
+                  <span className="exception-weekday">{weekdayRu(item.date)}</span>
+                </div>
+                <div className="exception-value">
+                  {item.closed
+                    ? "выходной"
+                    : item.windows.map((window) => `${window.start}–${window.end}`).join(", ")}
+                  {item.note ? <small> · {item.note}</small> : null}
+                </div>
+                <button className="icon-btn" type="button" onClick={() => removeException(item.date)} aria-label="Убрать исключение">✕</button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="schedule-summary">

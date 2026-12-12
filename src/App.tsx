@@ -5,6 +5,7 @@ import { Login } from "./pages/Login";
 import { AgentsAdmin } from "./pages/AgentsAdmin";
 import { AdminClientsPage } from "./pages/AdminClientsPage";
 import { ClientWorkspacePage, type ClientTab } from "./pages/ClientWorkspacePage";
+import { PublicBookingPage } from "./pages/PublicBookingPage";
 import { UsagePage } from "./pages/UsagePage";
 import { AgentChat } from "./pages/AgentChat";
 
@@ -16,9 +17,10 @@ type Route =
   | { name: "client-workspace"; clientId: string; tab: ClientTab }
   | { name: "usage" }
   | { name: "chat"; agentId: string }
-  | { name: "client"; tab: ClientTab };
+  | { name: "client"; tab: ClientTab }
+  | { name: "public-booking"; clientId: string };
 
-const CLIENT_TAB_KEYS: ClientTab[] = ["services", "schedule", "bookings", "settings"];
+const CLIENT_TAB_KEYS: ClientTab[] = ["services", "masters", "schedule", "bookings", "settings"];
 
 function parseTab(value: string | undefined): ClientTab {
   return CLIENT_TAB_KEYS.includes(value as ClientTab) ? (value as ClientTab) : "services";
@@ -42,6 +44,7 @@ function parseRoute(hash: string): Route {
   }
 
   if (parts[0] === "client") return { name: "client", tab: parseTab(parts[1]) };
+  if (parts[0] === "book" && parts[1]) return { name: "public-booking", clientId: decodeURIComponent(parts[1]) };
   if (parts[0] === "chat" && parts[1]) return { name: "chat", agentId: decodeURIComponent(parts[1]) };
   return { name: "home" };
 }
@@ -133,6 +136,9 @@ export default function App() {
   }, []);
 
   if (user === undefined) return <Splash message="Проверяем вход…" />;
+
+  // Публичная запись доступна без входа и не зависит от роли.
+  if (route.name === "public-booking") return <PublicBookingPage clientId={route.clientId} />;
 
   if (!user) {
     const mode = route.name === "login" ? route.mode : route.name === "client" ? "client" : "admin";

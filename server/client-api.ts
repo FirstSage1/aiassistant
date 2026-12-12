@@ -1,35 +1,44 @@
 import type { Context, Hono } from "hono";
 import {
   ValidationError,
+  activeMasters,
   changeClientPassword,
   createClient,
+  createMaster,
   createService,
   deleteClient,
+  deleteMaster,
   deleteService,
   getClient,
   getService,
   listClients,
+  markNotificationsSeen,
   publicClient,
   saveSchedule,
   setClientPassword,
   updateClient,
+  updateMaster,
   updateService,
   type Client,
 } from "./clients.js";
 import {
+  assignOrphanBookings,
   bookingStats,
   cancelBooking,
   createBooking,
   freeSlots,
   getBooking,
   hasFutureBookings,
+  hasFutureBookingsForMaster,
   listBookings,
   removeClientBookings,
+  updateBooking,
   windowsFor,
 } from "./bookings.js";
 import { agentsForClient, detachClient, type Agent } from "./agents.js";
 import { statusOf as telegramStatusOf } from "./messengers.js";
 import { statusOf as vkStatusOf } from "./vk.js";
+import { notifyNewBooking, sendTelegramToOwner } from "./notifications.js";
 
 /**
  * API панели клиента и админского управления клиентами.
@@ -96,6 +105,7 @@ export interface ClientSummary {
   note: string;
   active: boolean;
   servicesCount: number;
+  mastersCount: number;
   upcoming: number;
   nextBooking?: { date: string; start: string; customerName: string; serviceName: string };
   agents: { id: string; name: string; emoji: string }[];
@@ -112,6 +122,7 @@ export function clientSummary(client: Client): ClientSummary {
     note: client.note,
     active: client.active,
     servicesCount: client.services.filter((service) => service.active).length,
+    mastersCount: activeMasters(client).length,
     upcoming: stats.upcoming,
     nextBooking: stats.next
       ? {
@@ -210,6 +221,36 @@ export function registerWorkspaceRoutes(
     return c.json({ client: publicClient(updated) });
   }));
 
+  // --- Мастера -------------------------------------------------------------
+
+  app.post(`${base}/masters`, route(async (c) => {
+    const resolved = resolve(c);
+    if ("response" in resolved) return resolved.response;
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== "object") return invalid("Данные не переданы");
+    const { client: updated, master } = createMaster(resolved.client.id, body);
+    // Первому мастеру отдаём записи, созданные до появления мастеров.
+    if (updated.masters.length === 1) assignOrphanBookings(updated.id, master);
+    return c.json({ master, client: publicClient(updated) }, 201);
+  }));
+
+  app.put(`${base}/masters/:masterId`, route(async (c) => {
+    const resolved = resolve(c);
+    if ("response" in resolved) return resolved.response;
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== "object") return invalid("Данные не переданы");
+    const updated = updateMaster(resolved.client.id, c.req.param("masterId") ?? "", body);
+    return c.json({ client: publicClient(updated) });
+  }));
+
+  app.delete(`${base}/masters/:masterId`, route((c) => {
+    const resolved = resolve(c);
+    if ("response" in resolved) return resolved.response;
+    const masterId = c.req.param("masterId") ?? "";
+    const updated = deleteMaster(resolved.client.id, masterId, hasFutureBookingsForMaster(resolved.client.id, masterId));
+    return c.json({ client: publicClient(updated) });
+  }));
+
   // --- Расписание ----------------------------------------------------------
 
   app.put(`${base}/schedule`, route(async (c) => {
@@ -226,15 +267,66 @@ export function registerWorkspaceRoutes(
     const client = resolved.client;
     const date = c.req.query("date") ?? "";
     const serviceId = c.req.query("serviceId") ?? "";
+    const masterId = c.req.query("masterId") ?? "";
+    const excludeId = c.req.query("exclude") ?? "";
     const service = getService(client.id, serviceId);
     if (!service) return invalid("Выберите услугу");
     return c.json({
       date,
       service: { id: service.id, name: service.name, durationMinutes: service.durationMinutes, price: service.price },
       windows: windowsFor(client, date),
-      slots: freeSlots(client, service, date),
+      slots: freeSlots(client, service, date, masterId || undefined, excludeId || undefined),
+      masters: activeMasters(client).map((master) => ({ id: master.id, name: master.name })),
       settings: client.settings,
     });
+  }));
+
+  // --- Уведомления ---------------------------------------------------------
+
+  app.get(`${base}/notifications`, route((c) => {
+    const resolved = resolve(c);
+    if ("response" in resolved) return resolved.response;
+    const client = resolved.client;
+    const seenAt = client.notificationsSeenAt;
+    const fresh = listBookings(client.id)
+      .filter((booking) => booking.createdAt > seenAt)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const items = fresh.slice(0, 20).map((booking) => ({
+      id: booking.id,
+      date: booking.date,
+      start: booking.start,
+      customerName: booking.customerName,
+      customerPhone: booking.customerPhone,
+      serviceName: booking.serviceName,
+      masterName: booking.masterName,
+      source: booking.source,
+      createdAt: booking.createdAt,
+    }));
+    return c.json({
+      unseen: fresh.length,
+      items,
+      seenAt,
+      telegram: {
+        enabled: client.settings.notifyOnBooking,
+        chatId: client.settings.telegramChatId,
+        agentReady: agentsForClient(client.id).some((agent) => Boolean(agent.telegramToken)),
+      },
+    });
+  }));
+
+  app.post(`${base}/notifications/seen`, route((c) => {
+    const resolved = resolve(c);
+    if ("response" in resolved) return resolved.response;
+    const updated = markNotificationsSeen(resolved.client.id);
+    return c.json({ ok: true, seenAt: updated.notificationsSeenAt });
+  }));
+
+  app.post(`${base}/notifications/test`, route(async (c) => {
+    const resolved = resolve(c);
+    if ("response" in resolved) return resolved.response;
+    const result = await sendTelegramToOwner(resolved.client, `Проверка уведомлений — ${resolved.client.name}`);
+    if (!result.ok) return invalid(result.message ?? "Не удалось отправить уведомление");
+    return c.json({ ok: true });
   }));
 
   // --- Записи --------------------------------------------------------------
@@ -254,17 +346,19 @@ export function registerWorkspaceRoutes(
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body) return invalid("Данные не переданы");
     const booking = createBooking(resolved.client.id, { ...body, source: "panel" });
+    notifyNewBooking(resolved.client, booking);
     return c.json({ booking }, 201);
   }));
 
   app.patch(`${base}/bookings/:bookingId`, route(async (c) => {
     const resolved = resolve(c);
     if ("response" in resolved) return resolved.response;
-    const body = (await c.req.json().catch(() => null)) as { status?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body) return invalid("Данные не переданы");
     const bookingId = c.req.param("bookingId") ?? "";
     if (!getBooking(resolved.client.id, bookingId)) return notFound();
-    if (body?.status !== "cancelled") return invalid("Можно только отменить запись");
-    return c.json({ booking: cancelBooking(resolved.client.id, bookingId) });
+    if (body.status === "cancelled") return c.json({ booking: cancelBooking(resolved.client.id, bookingId) });
+    return c.json({ booking: updateBooking(resolved.client.id, bookingId, body) });
   }));
 }
 

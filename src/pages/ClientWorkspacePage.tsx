@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ApiError, api, type ClientWorkspace } from "../api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ApiError, api, type ClientWorkspace, type Notifications } from "../api";
 import { Logo } from "../components/Logo";
 import { BookingsTab } from "./client/BookingsTab";
+import { MastersTab } from "./client/MastersTab";
 import { ScheduleTab } from "./client/ScheduleTab";
 import { ServicesTab } from "./client/ServicesTab";
 import { SettingsTab } from "./client/SettingsTab";
 
-export type ClientTab = "services" | "schedule" | "bookings" | "settings";
+export type ClientTab = "services" | "masters" | "schedule" | "bookings" | "settings";
 
 export const CLIENT_TABS: { key: ClientTab; label: string }[] = [
   { key: "services", label: "Услуги" },
+  { key: "masters", label: "Мастера" },
   { key: "schedule", label: "Расписание" },
   { key: "bookings", label: "Записи" },
   { key: "settings", label: "Настройки" },
@@ -41,6 +43,8 @@ export function ClientWorkspacePage({
 }) {
   const [data, setData] = useState<ClientWorkspace | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notifications, setNotifications] = useState<Notifications | null>(null);
+  const notificationsSeq = useRef(0);
 
   const ws = useMemo(
     () => (mode === "admin" && clientId ? api.adminWorkspace(clientId) : api.clientWorkspace()),
@@ -60,9 +64,38 @@ export function ClientWorkspacePage({
     }
   }, [ws, onLogout]);
 
+  const refreshNotifications = useCallback(async () => {
+    const seq = ++notificationsSeq.current;
+    try {
+      const next = await ws.notifications();
+      if (seq === notificationsSeq.current) setNotifications(next);
+    } catch {
+      // уведомления не критичны для работы панели
+    }
+  }, [ws]);
+
   useEffect(() => {
     void load();
   }, [load]);
+
+  // На вкладке «Записи» счётчик гасит сама вкладка, поэтому опрос там не нужен.
+  useEffect(() => {
+    if (!data || tab === "bookings") return;
+    void refreshNotifications();
+    const timer = window.setInterval(() => void refreshNotifications(), 60_000);
+    return () => window.clearInterval(timer);
+  }, [data, tab, refreshNotifications]);
+
+  const markSeen = useCallback(async () => {
+    notificationsSeq.current += 1;
+    try {
+      await ws.markNotificationsSeen();
+      setNotifications((current) => (current ? { ...current, unseen: 0, items: [] } : current));
+      await refreshNotifications();
+    } catch {
+      // не мешаем работе, если отметка не сохранилась
+    }
+  }, [ws, refreshNotifications]);
 
   if (!data) {
     if (error) {
@@ -94,6 +127,16 @@ export function ClientWorkspacePage({
           </div>
         </div>
         <div className="admin-top-actions">
+          {notifications && notifications.unseen > 0 && (
+            <button
+              className="btn btn-ghost notification-pill"
+              type="button"
+              onClick={() => onTab("bookings")}
+              title="Новые записи"
+            >
+              🔔 Новых: {notifications.unseen}
+            </button>
+          )}
           {mode === "admin" && onBack && (
             <button className="btn btn-ghost" type="button" onClick={onBack}>← К клиентам</button>
           )}
@@ -111,6 +154,9 @@ export function ClientWorkspacePage({
             aria-current={tab === item.key ? "page" : undefined}
           >
             {item.label}
+            {item.key === "bookings" && notifications && notifications.unseen > 0 && (
+              <span className="portal-badge">{notifications.unseen}</span>
+            )}
           </button>
         ))}
       </nav>
@@ -120,9 +166,20 @@ export function ClientWorkspacePage({
           <div className="form-error workspace-banner">Доступ клиента выключен: войти в панель он не сможет.</div>
         )}
 
+        {notifications && notifications.unseen > 0 && tab !== "bookings" && (
+          <div className="notify-banner" role="status">
+            <div>
+              <strong>Новые записи: {notifications.unseen}</strong>
+              <span>{notifications.items.slice(0, 2).map((item) => `${item.customerName} — ${item.date} в ${item.start}`).join(" · ")}</span>
+            </div>
+            <button className="btn btn-ghost btn-small" type="button" onClick={() => onTab("bookings")}>Открыть записи</button>
+          </div>
+        )}
+
         {tab === "services" && <ServicesTab ws={ws} client={data.client} onChanged={load} />}
+        {tab === "masters" && <MastersTab ws={ws} client={data.client} onChanged={load} />}
         {tab === "schedule" && <ScheduleTab ws={ws} client={data.client} onChanged={load} />}
-        {tab === "bookings" && <BookingsTab ws={ws} client={data.client} onChanged={load} />}
+        {tab === "bookings" && <BookingsTab ws={ws} client={data.client} onChanged={load} onSeen={markSeen} />}
         {tab === "settings" && (
           <SettingsTab ws={ws} client={data.client} agents={data.agents} mode={mode} onChanged={load} />
         )}
