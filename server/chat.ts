@@ -8,6 +8,8 @@ import { createAttachments, createDiskAttachmentStorage } from "@ykurilov/agent-
 import { extendCatalog, standardCatalog } from "@ykurilov/agent-chat-core";
 import { env } from "./env.js";
 import { getAgent, agentDataDir, type Agent } from "./agents.js";
+import { getClient, type Client } from "./clients.js";
+import { bookingInstructions, createBookingTools } from "./booking-tools.js";
 import { userFromRequest } from "./auth.js";
 
 const catalog = env.deepseekBaseUrl
@@ -32,9 +34,10 @@ interface Built {
 
 const runtimes = new Map<string, Runtime>();
 
-function buildInstructions(agent: Agent, withWebTools: boolean): string {
+function buildInstructions(agent: Agent, withWebTools: boolean, client: Client | undefined): string {
   const parts = [
     agent.instructions.trim(),
+    client ? bookingInstructions(client) : "",
     withWebTools ? webToolsInstructions : "",
     "Отвечай по-русски, если человек не попросил другой язык. Будь конкретным и кратким.",
   ].filter((part) => part.length > 0);
@@ -44,6 +47,9 @@ function buildInstructions(agent: Agent, withWebTools: boolean): string {
 function buildRuntime(agent: Agent, storage: Storage): Built {
   const dataDir = agentDataDir(agent.id);
   fs.mkdirSync(dataDir, { recursive: true });
+
+  const client = agent.clientId ? getClient(agent.clientId) : undefined;
+  const bookingTools = client ? createBookingTools(agent.id) : undefined;
 
   const attachments: Attachments | undefined = agent.attachments
     ? createAttachments({
@@ -72,8 +78,13 @@ function buildRuntime(agent: Agent, storage: Storage): Built {
     attachments,
     allowedOrigins: env.frontendOrigins,
     agent: {
-      instructions: buildInstructions(agent, Boolean(webTools)),
-      tools: webTools ? (model) => webTools(model) : undefined,
+      instructions: buildInstructions(agent, Boolean(webTools), client),
+      tools: webTools || bookingTools
+        ? (model) => ({ ...(webTools ? webTools(model) : {}), ...(bookingTools ?? {}) })
+        : undefined,
+      // Запись — действие с последствием: не даём двум вызовам идти одновременно.
+      ...(bookingTools ? { sequentialTools: ["booking_create"] } : {}),
+      ...(client ? { timeZone: client.settings.timezone } : {}),
     },
     logError: (message, error) => console.error(`[agent ${agent.id}] ${message}`, error ?? ""),
     logInfo: (message) => console.info(`[agent ${agent.id}] ${message}`),

@@ -35,6 +35,10 @@ export interface Agent {
   webSearch: boolean;
   memory: boolean;
   attachments: boolean;
+  /** Клиент (бизнес), чьим секретарём работает агент. */
+  clientId: string;
+  /** Название клиента для карточки: считает сервер. */
+  clientName: string;
   telegramToken: string;
   vkToken: string;
   vkGroup: string;
@@ -56,6 +60,7 @@ export interface AgentInput {
   webSearch: boolean;
   memory: boolean;
   attachments: boolean;
+  clientId: string;
   telegramToken: string;
   vkToken: string;
   vkGroup: string;
@@ -77,9 +82,208 @@ export interface UsageResponse {
   total: { costUsd: number; tokens: number };
 }
 
-export interface AdminUser {
+export type Role = "admin" | "client";
+
+export interface SessionUser {
+  id: string;
+  role: Role;
+  name: string;
+  clientId?: string;
+}
+
+/** Совместимое имя для старых компонентов. */
+export type AdminUser = SessionUser;
+
+// --- Клиенты, услуги, расписание, записи -----------------------------------
+
+export type Weekday = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+
+export const WEEKDAYS: { key: Weekday; label: string; short: string }[] = [
+  { key: "mon", label: "Понедельник", short: "Пн" },
+  { key: "tue", label: "Вторник", short: "Вт" },
+  { key: "wed", label: "Среда", short: "Ср" },
+  { key: "thu", label: "Четверг", short: "Чт" },
+  { key: "fri", label: "Пятница", short: "Пт" },
+  { key: "sat", label: "Суббота", short: "Сб" },
+  { key: "sun", label: "Воскресенье", short: "Вс" },
+];
+
+export interface TimeWindow {
+  start: string;
+  end: string;
+}
+
+export interface DaySchedule {
+  enabled: boolean;
+  windows: TimeWindow[];
+}
+
+export type WeeklySchedule = Record<Weekday, DaySchedule>;
+
+export interface ClientSettings {
+  slotStepMinutes: number;
+  leadTimeMinutes: number;
+  horizonDays: number;
+  timezone: string;
+  currency: string;
+}
+
+/** Часовые пояса, которые принимает сервер. */
+export const TIMEZONES = [
+  "Europe/Kaliningrad",
+  "Europe/Moscow",
+  "Europe/Samara",
+  "Asia/Yekaterinburg",
+  "Asia/Omsk",
+  "Asia/Novosibirsk",
+  "Asia/Krasnoyarsk",
+  "Asia/Irkutsk",
+  "Asia/Yakutsk",
+  "Asia/Vladivostok",
+  "Asia/Magadan",
+  "Asia/Kamchatka",
+  "Europe/Minsk",
+  "Asia/Almaty",
+  "Asia/Tbilisi",
+  "Asia/Yerevan",
+  "Asia/Bishkek",
+  "Asia/Tashkent",
+  "Asia/Dubai",
+  "UTC",
+];
+
+export interface Service {
   id: string;
   name: string;
+  description: string;
+  durationMinutes: number;
+  price: number;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ClientProfile {
+  id: string;
+  name: string;
+  ownerName: string;
+  login: string;
+  contact: string;
+  note: string;
+  active: boolean;
+  settings: ClientSettings;
+  schedule: WeeklySchedule;
+  services: Service[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentSummary {
+  id: string;
+  name: string;
+  emoji: string;
+  description: string;
+  telegram: { state: string; username?: string; botUrl?: string };
+  vk: { state: string; screenName?: string; botUrl?: string };
+}
+
+export interface ClientWorkspace {
+  client: ClientProfile;
+  agents: AgentSummary[];
+}
+
+export interface Booking {
+  id: string;
+  clientId: string;
+  serviceId: string;
+  serviceName: string;
+  durationMinutes: number;
+  price: number;
+  date: string;
+  start: string;
+  end: string;
+  customerName: string;
+  customerPhone: string;
+  comment: string;
+  source: "ai" | "panel";
+  status: "active" | "cancelled";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Slot {
+  start: string;
+  end: string;
+  minutes: number;
+}
+
+export interface Availability {
+  date: string;
+  service: { id: string; name: string; durationMinutes: number; price: number };
+  windows: TimeWindow[];
+  slots: Slot[];
+  settings: ClientSettings;
+}
+
+export interface ClientSummary {
+  id: string;
+  name: string;
+  ownerName: string;
+  login: string;
+  contact: string;
+  note: string;
+  active: boolean;
+  servicesCount: number;
+  upcoming: number;
+  nextBooking?: { date: string; start: string; customerName: string; serviceName: string };
+  agents: { id: string; name: string; emoji: string }[];
+}
+
+export interface ClientFormInput {
+  name: string;
+  ownerName: string;
+  login: string;
+  contact: string;
+  note: string;
+  active?: boolean;
+  password?: string;
+}
+
+export interface ServiceInput {
+  name: string;
+  description: string;
+  durationMinutes: number;
+  price: number;
+  active: boolean;
+}
+
+export interface ScheduleSaveInput {
+  schedule: WeeklySchedule;
+  settings: ClientSettings;
+}
+
+export interface BookingInput {
+  serviceId: string;
+  date: string;
+  start: string;
+  customerName: string;
+  customerPhone: string;
+  comment: string;
+}
+
+/** Общий набор методов панели: одинаковый у клиента и у админа. */
+export interface WorkspaceApi {
+  load: () => Promise<ClientWorkspace>;
+  updateProfile: (input: Partial<ClientFormInput>) => Promise<ClientWorkspace>;
+  changePassword: (input: { current?: string; next: string }) => Promise<{ ok: boolean }>;
+  createService: (input: ServiceInput) => Promise<{ service: Service; client: ClientProfile }>;
+  updateService: (id: string, input: ServiceInput) => Promise<{ service: Service; client: ClientProfile }>;
+  deleteService: (id: string) => Promise<{ client: ClientProfile }>;
+  saveSchedule: (input: ScheduleSaveInput) => Promise<{ client: ClientProfile }>;
+  availability: (date: string, serviceId: string) => Promise<Availability>;
+  listBookings: (from: string, to: string) => Promise<{ bookings: Booking[] }>;
+  createBooking: (input: BookingInput) => Promise<{ booking: Booking }>;
+  cancelBooking: (id: string) => Promise<{ booking: Booking }>;
 }
 
 export const API_BASE = (import.meta.env.VITE_API_BASE ?? "").replace(/\/+$/, "");
@@ -128,10 +332,41 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return payload as T;
 }
 
+function workspace(base: string): WorkspaceApi {
+  const json = <T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> =>
+    request<T>(`${base}${path}`, {
+      ...(init.method ? { method: init.method } : {}),
+      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+    });
+
+  return {
+    load: () => json<ClientWorkspace>("/profile"),
+    updateProfile: (input) => json<ClientWorkspace>("/profile", { method: "PUT", body: input }),
+    changePassword: (input) => json<{ ok: boolean }>("/password", { method: "POST", body: input }),
+    createService: (input) => json<{ service: Service; client: ClientProfile }>("/services", { method: "POST", body: input }),
+    updateService: (id, input) =>
+      json<{ service: Service; client: ClientProfile }>(`/services/${encodeURIComponent(id)}`, { method: "PUT", body: input }),
+    deleteService: (id) => json<{ client: ClientProfile }>(`/services/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    saveSchedule: (input) => json<{ client: ClientProfile }>("/schedule", { method: "PUT", body: input }),
+    availability: (date, serviceId) =>
+      json<Availability>(`/availability?date=${encodeURIComponent(date)}&serviceId=${encodeURIComponent(serviceId)}`),
+    listBookings: (from, to) =>
+      json<{ bookings: Booking[] }>(`/bookings?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
+    createBooking: (input) => json<{ booking: Booking }>("/bookings", { method: "POST", body: input }),
+    cancelBooking: (id) =>
+      json<{ booking: Booking }>(`/bookings/${encodeURIComponent(id)}`, { method: "PATCH", body: { status: "cancelled" } }),
+  };
+}
+
 export const api = {
-  me: () => request<{ user: AdminUser }>("/api/auth/me"),
-  login: (password: string) => request<{ user: AdminUser }>("/api/auth/login", { method: "POST", body: JSON.stringify({ password }) }),
+  me: () => request<{ user: SessionUser | null }>("/api/auth/me"),
+  login: (password: string, login?: string) =>
+    request<{ user: SessionUser }>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify(login ? { login, password } : { password }),
+    }),
   logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+
   listAgents: () => request<{ agents: Agent[] }>("/api/admin/agents"),
   createAgent: (input: AgentInput) => request<{ agent: Agent }>("/api/admin/agents", { method: "POST", body: JSON.stringify(input) }),
   updateAgent: (id: string, input: AgentInput) =>
@@ -141,4 +376,26 @@ export const api = {
   telegramSettings: () => request<TelegramSettings>("/api/admin/telegram"),
   enableTelegramBridge: () => request<{ mode: TelegramSettings["mode"]; key: string }>("/api/admin/telegram/bridge", { method: "POST" }),
   disableTelegramBridge: () => request<{ mode: TelegramSettings["mode"] }>("/api/admin/telegram/bridge", { method: "DELETE" }),
+
+  // Клиенты — только администратор.
+  listClients: () => request<{ clients: ClientSummary[] }>("/api/admin/clients"),
+  createClient: (input: ClientFormInput) =>
+    request<{ client: ClientProfile; summary: ClientSummary }>("/api/admin/clients", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  updateClient: (id: string, input: Partial<ClientFormInput>) =>
+    request<ClientWorkspace>(`/api/admin/clients/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    }),
+  deleteClient: (id: string) =>
+    request<{ ok: boolean }>(`/api/admin/clients/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  resetClientPassword: (id: string, password: string) =>
+    request<{ ok: boolean }>(`/api/admin/clients/${encodeURIComponent(id)}/password`, {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    }),
+  adminWorkspace: (id: string) => workspace(`/api/admin/clients/${encodeURIComponent(id)}`),
+  clientWorkspace: () => workspace("/api/client"),
 };

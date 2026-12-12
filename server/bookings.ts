@@ -1,0 +1,368 @@
+import fs from "node:fs";
+import path from "node:path";
+import { randomBytes } from "node:crypto";
+import { env } from "./env.js";
+import { getClient, getService, ValidationError, WEEKDAYS, type Client, type Service, type TimeWindow, type Weekday } from "./clients.js";
+
+/**
+ * Записи клиентов и сетка свободных окон.
+ * Времена — местные для клиента (settings.timezone), даты — «ГГГГ-ММ-ДД».
+ * Работает без базы: небольшой JSON-файл рядом с agents.json, запись атомарная.
+ */
+
+export interface Booking {
+  id: string;
+  clientId: string;
+  serviceId: string;
+  /** Название услуги на момент записи: услугу можно переименовать или удалить. */
+  serviceName: string;
+  durationMinutes: number;
+  price: number;
+  date: string;
+  start: string;
+  end: string;
+  customerName: string;
+  customerPhone: string;
+  comment: string;
+  /** Откуда пришла запись: ИИ-секретарь или панель. */
+  source: "ai" | "panel";
+  status: "active" | "cancelled";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BookingInput {
+  serviceId?: unknown;
+  date?: unknown;
+  start?: unknown;
+  customerName?: unknown;
+  customerPhone?: unknown;
+  comment?: unknown;
+  source?: unknown;
+}
+
+export interface Slot {
+  start: string;
+  end: string;
+  /** Минуты от начала суток — удобно сортировать на странице. */
+  minutes: number;
+}
+
+interface BookingsFile {
+  version: 1;
+  bookings: Booking[];
+}
+
+const bookingsPath = path.join(env.dataDir, "bookings.json");
+
+function load(): Booking[] {
+  if (!fs.existsSync(bookingsPath)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(bookingsPath, "utf8")) as Partial<BookingsFile>;
+    return Array.isArray(parsed.bookings) ? parsed.bookings : [];
+  } catch {
+    return [];
+  }
+}
+
+function save(bookings: Booking[]): void {
+  fs.mkdirSync(env.dataDir, { recursive: true });
+  const toFile: BookingsFile = { version: 1, bookings };
+  const tmp = `${bookingsPath}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(toFile, null, 2), "utf8");
+  fs.renameSync(tmp, bookingsPath);
+}
+
+let cache: Booking[] | null = null;
+
+function all(): Booking[] {
+  if (!cache) cache = load();
+  return cache;
+}
+
+function mutate(fn: (bookings: Booking[]) => void): void {
+  const bookings = all();
+  fn(bookings);
+  save(bookings);
+}
+
+// --- Время -----------------------------------------------------------------
+
+export function minutesOf(time: string): number {
+  const [hours, minutes] = time.split(":").map(Number);
+  return (hours ?? 0) * 60 + (minutes ?? 0);
+}
+
+export function timeOf(minutes: number): string {
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return `${String(hours).padStart(2, "0")}:${String(rest).padStart(2, "0")}`;
+}
+
+export function addMinutes(time: string, minutes: number): string {
+  return timeOf(minutesOf(time) + minutes);
+}
+
+export function isTime(value: string): boolean {
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+}
+
+export function isDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function dateParts(timeZone: string): { date: string; minutes: number } {
+  const now = new Date();
+  const dateFormatter = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  const parts = Object.fromEntries(dateFormatter.formatToParts(now).map((part) => [part.type, part.value]));
+  const date = `${parts.year}-${parts.month}-${parts.day}`;
+
+  const timeFormatter = new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+  const time = Object.fromEntries(timeFormatter.formatToParts(now).map((part) => [part.type, part.value]));
+  return { date, minutes: Number(time.hour) * 60 + Number(time.minute) };
+}
+
+/** Сегодняшняя дата в часовом поясе клиента (не сервера). */
+export function todayIn(client: Client): string {
+  return dateParts(client.settings.timezone).date;
+}
+
+/** Текущее время в минутах от полуночи в часовом поясе клиента. */
+export function nowIn(client: Client): number {
+  return dateParts(client.settings.timezone).minutes;
+}
+
+export function shiftDate(date: string, days: number): string {
+  const parsed = new Date(`${date}T00:00:00Z`);
+  parsed.setUTCDate(parsed.getUTCDate() + days);
+  return parsed.toISOString().slice(0, 10);
+}
+
+export function weekdayOf(date: string): Weekday {
+  // 0 — воскресенье; WEEKDAYS начинается с понедельника.
+  const index = new Date(`${date}T00:00:00Z`).getUTCDay();
+  return WEEKDAYS[(index + 6) % 7]!.key;
+}
+
+export function windowsFor(client: Client, date: string): TimeWindow[] {
+  const day = client.schedule[weekdayOf(date)];
+  return day.enabled ? day.windows : [];
+}
+
+// --- Слоты -----------------------------------------------------------------
+
+function overlaps(startA: number, endA: number, startB: number, endB: number): boolean {
+  return startA < endB && startB < endA;
+}
+
+/** Все слоты сетки на дату для услуги: до фильтра занятости. */
+export function gridSlots(client: Client, service: Service, date: string): Slot[] {
+  const windows = windowsFor(client, date);
+  const step = client.settings.slotStepMinutes;
+  const duration = service.durationMinutes;
+  const slots: Slot[] = [];
+  const seen = new Set<string>();
+  for (const window of windows) {
+    const windowStart = minutesOf(window.start);
+    const windowEnd = minutesOf(window.end);
+    for (let start = windowStart; start + duration <= windowEnd; start += step) {
+      const time = timeOf(start);
+      if (seen.has(time)) continue;
+      seen.add(time);
+      slots.push({ start: time, end: timeOf(start + duration), minutes: start });
+    }
+  }
+  return slots.sort((a, b) => a.minutes - b.minutes);
+}
+
+function activeBookingsOf(clientId: string, date: string): Booking[] {
+  return all().filter((booking) => booking.clientId === clientId && booking.date === date && booking.status === "active");
+}
+
+/** Занятые промежутки дня: для проверки пересечений, в том числе между разными услугами. */
+function busyIntervals(clientId: string, date: string): { start: number; end: number }[] {
+  return activeBookingsOf(clientId, date).map((booking) => ({
+    start: minutesOf(booking.start),
+    end: minutesOf(booking.end),
+  }));
+}
+
+function withinHorizon(client: Client, date: string): boolean {
+  const today = todayIn(client);
+  return date >= today && date <= shiftDate(today, client.settings.horizonDays);
+}
+
+function tooSoon(client: Client, date: string, start: string): boolean {
+  if (date !== todayIn(client)) return date < todayIn(client);
+  return minutesOf(start) < nowIn(client) + client.settings.leadTimeMinutes;
+}
+
+function isSlotFree(client: Client, service: Service, date: string, start: string): boolean {
+  const startMinutes = minutesOf(start);
+  const endMinutes = startMinutes + service.durationMinutes;
+  return !busyIntervals(client.id, date).some((interval) => overlaps(startMinutes, endMinutes, interval.start, interval.end));
+}
+
+/** Свободные окна на дату: только они — то, что можно предложить человеку. */
+export function freeSlots(client: Client, service: Service, date: string): Slot[] {
+  if (!isDate(date) || !withinHorizon(client, date) || date < todayIn(client)) return [];
+  return gridSlots(client, service, date).filter((slot) => !tooSoon(client, date, slot.start) && isSlotFree(client, service, date, slot.start));
+}
+
+export function hasFreeSlots(client: Client, service: Service, date: string): boolean {
+  return freeSlots(client, service, date).length > 0;
+}
+
+// --- Чтение записей --------------------------------------------------------
+
+export function listBookings(
+  clientId: string,
+  options: { from?: string; to?: string; includeCancelled?: boolean } = {},
+): Booking[] {
+  const rows = all().filter((booking) => {
+    if (booking.clientId !== clientId) return false;
+    if (!options.includeCancelled && booking.status !== "active") return false;
+    if (options.from && booking.date < options.from) return false;
+    if (options.to && booking.date > options.to) return false;
+    return true;
+  });
+  return rows.sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
+}
+
+export function getBooking(clientId: string, bookingId: string): Booking | undefined {
+  return all().find((booking) => booking.id === bookingId && booking.clientId === clientId);
+}
+
+export function bookingStats(client: Client): { upcoming: number; next?: Booking } {
+  const today = todayIn(client);
+  const now = nowIn(client);
+  const rows = listBookings(client.id, { from: today }).filter(
+    (booking) => booking.date > today || minutesOf(booking.start) >= now,
+  );
+  return { upcoming: rows.length, next: rows[0] };
+}
+
+export function hasFutureBookings(clientId: string, serviceId: string): boolean {
+  const client = getClient(clientId);
+  if (!client) return false;
+  const today = todayIn(client);
+  const now = nowIn(client);
+  return all().some(
+    (booking) =>
+      booking.clientId === clientId &&
+      booking.serviceId === serviceId &&
+      booking.status === "active" &&
+      (booking.date > today || (booking.date === today && minutesOf(booking.start) >= now)),
+  );
+}
+
+// --- Создание и отмена -----------------------------------------------------
+
+function cleanString(value: unknown, field: string, maxLength: number, required: boolean): string {
+  if (value === undefined || value === null) {
+    if (required) throw new ValidationError(`Поле «${field}» обязательно`);
+    return "";
+  }
+  if (typeof value !== "string") throw new ValidationError(`Поле «${field}» должно быть строкой`);
+  const trimmed = value.trim();
+  if (required && trimmed.length === 0) throw new ValidationError(`Поле «${field}» не может быть пустым`);
+  if (trimmed.length > maxLength) throw new ValidationError(`Поле «${field}» длиннее ${maxLength} знаков`);
+  return trimmed;
+}
+
+function availableDateHint(client: Client): string {
+  return `Запись открыта с ${todayIn(client)} по ${shiftDate(todayIn(client), client.settings.horizonDays)}`;
+}
+
+export function createBooking(clientId: string, input: BookingInput): Booking {
+  const client = getClient(clientId);
+  if (!client) throw new ValidationError("Клиент не найден");
+
+  const serviceId = cleanString(input.serviceId, "Услуга", 100, true);
+  const service = getService(clientId, serviceId);
+  if (!service) throw new ValidationError("Услуга не найдена");
+  if (!service.active) throw new ValidationError(`Услуга «${service.name}» сейчас не оказывается`);
+
+  const date = cleanString(input.date, "Дата", 10, true);
+  if (!isDate(date)) throw new ValidationError("Дата — в формате ГГГГ-ММ-ДД");
+  if (date < todayIn(client)) throw new ValidationError("Нельзя записать на прошедшую дату");
+  if (!withinHorizon(client, date)) throw new ValidationError(availableDateHint(client));
+
+  const start = cleanString(input.start, "Время", 5, true);
+  if (!isTime(start)) throw new ValidationError("Время — в формате ЧЧ:ММ");
+  if (tooSoon(client, date, start)) {
+    throw new ValidationError(`Слишком поздно: запись возможна не раньше чем за ${client.settings.leadTimeMinutes} минут`);
+  }
+
+  const startMinutes = minutesOf(start);
+  const endMinutes = startMinutes + service.durationMinutes;
+  const window = windowsFor(client, date).find(
+    (item) => startMinutes >= minutesOf(item.start) && endMinutes <= minutesOf(item.end),
+  );
+  if (!window) throw new ValidationError("Это время вне рабочих окон — выберите слот из расписания");
+  if ((startMinutes - minutesOf(window.start)) % client.settings.slotStepMinutes !== 0) {
+    throw new ValidationError("Время не попадает в сетку слотов — выберите свободное окно");
+  }
+  if (!isSlotFree(client, service, date, start)) throw new ValidationError("Это время уже занято — выберите другое окно");
+
+  const customerName = cleanString(input.customerName, "Имя клиента", 80, true);
+  const customerPhone = cleanString(input.customerPhone, "Телефон", 40, true);
+  if (customerPhone.replace(/\D/g, "").length < 3) throw new ValidationError("Телефон указан неверно");
+  const comment = cleanString(input.comment, "Комментарий", 1_000, false);
+  const source = input.source === "panel" ? "panel" : "ai";
+
+  const now = new Date().toISOString();
+  const booking: Booking = {
+    id: `bk-${randomBytes(4).toString("hex")}`,
+    clientId,
+    serviceId: service.id,
+    serviceName: service.name,
+    durationMinutes: service.durationMinutes,
+    price: service.price,
+    date,
+    start,
+    end: timeOf(endMinutes),
+    customerName,
+    customerPhone,
+    comment,
+    source,
+    status: "active",
+    createdAt: now,
+    updatedAt: now,
+  };
+  mutate((bookings) => bookings.push(booking));
+  return booking;
+}
+
+export function cancelBooking(clientId: string, bookingId: string): Booking {
+  const booking = getBooking(clientId, bookingId);
+  if (!booking) throw new ValidationError("Запись не найдена");
+  if (booking.status === "cancelled") return booking;
+  const updated: Booking = { ...booking, status: "cancelled", updatedAt: new Date().toISOString() };
+  mutate((bookings) => {
+    const index = bookings.findIndex((item) => item.id === bookingId && item.clientId === clientId);
+    if (index >= 0) bookings[index] = updated;
+  });
+  return updated;
+}
+
+/** Удаляет все записи клиента — вызывается вместе с удалением клиента. */
+export function removeClientBookings(clientId: string): void {
+  mutate((bookings) => {
+    for (let index = bookings.length - 1; index >= 0; index -= 1) {
+      if (bookings[index]!.clientId === clientId) bookings.splice(index, 1);
+    }
+  });
+}

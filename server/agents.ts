@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { env } from "./env.js";
+import { getClient } from "./clients.js";
 
 export interface Agent {
   id: string;
@@ -13,6 +14,8 @@ export interface Agent {
   webSearch: boolean;
   memory: boolean;
   attachments: boolean;
+  /** Клиент (бизнес), чьим секретарём работает агент: услуги, расписание и записи. */
+  clientId: string;
   telegramToken: string;
   /** Ключ доступа сообщества ВКонтакте (права «Управление сообществом» и «Сообщения сообщества»). */
   vkToken: string;
@@ -33,6 +36,7 @@ export interface AgentInput {
   webSearch?: boolean;
   memory?: boolean;
   attachments?: boolean;
+  clientId?: string;
   telegramToken?: string;
   vkToken?: string;
   vkGroup?: string;
@@ -74,6 +78,7 @@ function load(): Agent[] {
     // Карточки, записанные до появления ВК, читаются как пустые поля ВК.
     return agents.map((agent) => ({
       ...agent,
+      clientId: agent.clientId ?? "",
       telegramToken: agent.telegramToken ?? "",
       vkToken: agent.vkToken ?? "",
       vkGroup: agent.vkGroup ?? "",
@@ -133,6 +138,8 @@ function cleanBool(value: unknown, fallback: boolean): boolean {
 
 function normalize(input: AgentInput, existing?: Agent): AgentInput {
   const name = cleanString(input.name, "Название", 80, true);
+  const clientId = cleanString(input.clientId, "Клиент", 100);
+  if (clientId && !getClient(clientId)) throw new ValidationError("Клиент не найден — обновите список и попробуйте снова");
   return {
     name,
     emoji: cleanString(input.emoji, "Значок", 4) || existing?.emoji || "🤖",
@@ -142,6 +149,7 @@ function normalize(input: AgentInput, existing?: Agent): AgentInput {
     webSearch: cleanBool(input.webSearch, existing?.webSearch ?? true),
     memory: cleanBool(input.memory, existing?.memory ?? true),
     attachments: cleanBool(input.attachments, existing?.attachments ?? true),
+    clientId,
     telegramToken: cleanString(input.telegramToken, "Токен Telegram", 200),
     vkToken: cleanString(input.vkToken, "Токен ВКонтакте", 300),
     vkGroup: cleanString(input.vkGroup, "Сообщество ВКонтакте", 100),
@@ -172,6 +180,7 @@ export function createAgent(input: AgentInput): Agent {
     webSearch: normalized.webSearch ?? true,
     memory: normalized.memory ?? true,
     attachments: normalized.attachments ?? true,
+    clientId: normalized.clientId ?? "",
     telegramToken: normalized.telegramToken ?? "",
     vkToken: normalized.vkToken ?? "",
     vkGroup: normalized.vkGroup ?? "",
@@ -197,6 +206,7 @@ export function updateAgent(id: string, input: AgentInput): Agent {
     webSearch: normalized.webSearch ?? existing.webSearch,
     memory: normalized.memory ?? existing.memory,
     attachments: normalized.attachments ?? existing.attachments,
+    clientId: normalized.clientId ?? existing.clientId,
     telegramToken: normalized.telegramToken ?? existing.telegramToken,
     vkToken: normalized.vkToken ?? existing.vkToken,
     vkGroup: normalized.vkGroup ?? existing.vkGroup,
@@ -222,6 +232,25 @@ export function deleteAgent(id: string): boolean {
 
 export function agentDataDir(id: string): string {
   return path.join(env.dataDir, "agents", id);
+}
+
+/** Агенты клиента: по ним видно, кто из секретарей отвечает в его панели. */
+export function agentsForClient(clientId: string): Agent[] {
+  return listAgents().filter((agent) => agent.clientId === clientId);
+}
+
+/** Клиента удалили: агенты остаются, но перестают быть его секретарями. */
+export function detachClient(clientId: string): void {
+  const affected = all().filter((agent) => agent.clientId === clientId);
+  if (affected.length === 0) return;
+  mutate((agents) => {
+    for (const agent of agents) {
+      if (agent.clientId === clientId) {
+        agent.clientId = "";
+        agent.updatedAt = new Date().toISOString();
+      }
+    }
+  });
 }
 
 export function removeAgentData(id: string): void {

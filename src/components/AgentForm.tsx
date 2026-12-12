@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, ApiError, type Agent, type AgentInput } from "../api";
+import { api, ApiError, type Agent, type AgentInput, type ClientSummary } from "../api";
 
 const Toggle = ({
   label,
@@ -31,6 +31,7 @@ function toInput(agent: Agent | null): AgentInput {
     webSearch: agent?.webSearch ?? true,
     memory: agent?.memory ?? true,
     attachments: agent?.attachments ?? true,
+    clientId: agent?.clientId ?? "",
     telegramToken: agent?.telegramToken ?? "",
     vkToken: agent?.vkToken ?? "",
     vkGroup: agent?.vkGroup ?? "",
@@ -40,11 +41,13 @@ function toInput(agent: Agent | null): AgentInput {
 
 export function AgentForm({
   agent,
+  clients,
   onClose,
   onSaved,
   onDeleted,
 }: {
   agent: Agent | null;
+  clients: ClientSummary[];
   onClose: () => void;
   onSaved: (agent: Agent) => void;
   onDeleted: (id: string) => void;
@@ -166,6 +169,21 @@ export function AgentForm({
               <option value="">По умолчанию — DeepSeek 4.1 Flash</option>
               <option value="deepseek-4.1-flash">DeepSeek 4.1 Flash</option>
             </select>
+          </label>
+
+          <label className="field">
+            <span>Клиент (бизнес)</span>
+            <select value={form.clientId} onChange={(event) => update("clientId", event.target.value)}>
+              <option value="">Без клиента — обычный агент</option>
+              {clients.map((client) => (
+                <option value={client.id} key={client.id}>{client.name}</option>
+              ))}
+            </select>
+            <small>
+              {form.clientId
+                ? "Секретарь получит услуги, расписание и сможет записывать клиентов этого бизнеса."
+                : "Агент отвечает как обычный ассистент: услуги и запись не подключены."}
+            </small>
           </label>
 
           <div className="toggles">

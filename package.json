@@ -29,9 +29,11 @@
     "@ykurilov/agent-chat-skin-oduvanchik": "0.121.0",
     "@ykurilov/agent-chat-storage-sqlite": "0.121.0",
     "@ykurilov/agent-chat-web-tools": "0.121.0",
+    "ai": "7.0.122",
     "hono": "^4.9.0",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.0",

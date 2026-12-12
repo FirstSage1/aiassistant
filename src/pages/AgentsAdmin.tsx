@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, ApiError, type Agent, type TelegramSettings } from "../api";
+import { api, ApiError, type Agent, type ClientSummary, type TelegramSettings } from "../api";
 import { Logo } from "../components/Logo";
 import { AgentForm } from "../components/AgentForm";
 
@@ -25,6 +25,7 @@ function AgentCard({ agent, onOpen, onEdit }: { agent: Agent; onOpen: () => void
 
       <div className="chips">
         {capabilities.length > 0 ? capabilities.map((item) => <span className="chip" key={item}>{item}</span>) : <span className="chip chip-muted">Только текст</span>}
+        {agent.clientName && <span className="chip chip-agent">🏢 {agent.clientName}</span>}
         {telegram?.state === "ready" && telegram.botUrl && (
           <a className="chip chip-tg" href={telegram.botUrl} target="_blank" rel="noreferrer" title="Открыть бота в Telegram">
             ✈️ @{telegram.username}
@@ -60,12 +61,14 @@ export function AgentsAdmin({
   agents,
   onReload,
   onOpenChat,
+  onClients,
   onUsage,
   onLogout,
 }: {
   agents: Agent[];
   onReload: () => Promise<void>;
   onOpenChat: (id: string) => void;
+  onClients: () => void;
   onUsage: () => void;
   onLogout: () => void;
 }) {
@@ -73,9 +76,11 @@ export function AgentsAdmin({
   const [telegram, setTelegram] = useState<TelegramSettings | null>(null);
   const [telegramBusy, setTelegramBusy] = useState(false);
   const [telegramError, setTelegramError] = useState<string | null>(null);
+  const [clients, setClients] = useState<ClientSummary[]>([]);
 
   useEffect(() => {
     api.telegramSettings().then(setTelegram).catch(() => setTelegram(null));
+    api.listClients().then((result) => setClients(result.clients)).catch(() => setClients([]));
   }, []);
 
   async function toggleBridge(enable: boolean) {
@@ -115,6 +120,7 @@ export function AgentsAdmin({
           </div>
         </div>
         <div className="admin-top-actions">
+          <button className="btn btn-ghost" type="button" onClick={onClients}>Клиенты</button>
           <button className="btn btn-ghost" type="button" onClick={onUsage}>Расходы</button>
           <button className="btn btn-ghost" type="button" onClick={onLogout}>Выйти</button>
           <button className="btn btn-primary" type="button" onClick={() => setEditing("new")}>+ Новый агент</button>
@@ -188,6 +194,7 @@ export function AgentsAdmin({
       {editing !== null && (
         <AgentForm
           agent={editing === "new" ? null : editing}
+          clients={clients}
           onClose={() => setEditing(null)}
           onSaved={handleSaved}
           onDeleted={handleDeleted}

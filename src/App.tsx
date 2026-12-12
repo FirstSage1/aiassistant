@@ -1,22 +1,48 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, ApiError, type AdminUser, type Agent } from "./api";
+import { api, ApiError, type Agent, type SessionUser } from "./api";
 import { Logo } from "./components/Logo";
 import { Login } from "./pages/Login";
 import { AgentsAdmin } from "./pages/AgentsAdmin";
+import { AdminClientsPage } from "./pages/AdminClientsPage";
+import { ClientWorkspacePage, type ClientTab } from "./pages/ClientWorkspacePage";
 import { UsagePage } from "./pages/UsagePage";
 import { AgentChat } from "./pages/AgentChat";
 
 type Route =
   | { name: "home" }
+  | { name: "login"; mode: "admin" | "client" }
   | { name: "admin" }
+  | { name: "clients" }
+  | { name: "client-workspace"; clientId: string; tab: ClientTab }
   | { name: "usage" }
-  | { name: "chat"; agentId: string };
+  | { name: "chat"; agentId: string }
+  | { name: "client"; tab: ClientTab };
+
+const CLIENT_TAB_KEYS: ClientTab[] = ["services", "schedule", "bookings", "settings"];
+
+function parseTab(value: string | undefined): ClientTab {
+  return CLIENT_TAB_KEYS.includes(value as ClientTab) ? (value as ClientTab) : "services";
+}
 
 function parseRoute(hash: string): Route {
   const clean = hash.replace(/^#\/?/, "");
-  const [first, second] = clean.split("/");
-  if (first === "admin") return second === "usage" ? { name: "usage" } : { name: "admin" };
-  if (first === "chat" && second) return { name: "chat", agentId: decodeURIComponent(second) };
+  const parts = clean.split("/").filter(Boolean);
+
+  if (parts[0] === "login") return { name: "login", mode: parts[1] === "client" ? "client" : "admin" };
+
+  if (parts[0] === "admin") {
+    if (parts[1] === "usage") return { name: "usage" };
+    if (parts[1] === "clients") {
+      if (parts[2]) {
+        return { name: "client-workspace", clientId: decodeURIComponent(parts[2]), tab: parseTab(parts[3]) };
+      }
+      return { name: "clients" };
+    }
+    return { name: "admin" };
+  }
+
+  if (parts[0] === "client") return { name: "client", tab: parseTab(parts[1]) };
+  if (parts[0] === "chat" && parts[1]) return { name: "chat", agentId: decodeURIComponent(parts[1]) };
   return { name: "home" };
 }
 
@@ -34,6 +60,13 @@ const go = (hash: string) => {
   if (window.location.hash !== hash) window.location.hash = hash;
 };
 
+const isAdminRoute = (route: Route): boolean =>
+  route.name === "admin" ||
+  route.name === "clients" ||
+  route.name === "client-workspace" ||
+  route.name === "usage" ||
+  route.name === "chat";
+
 function Splash({ message }: { message: string }) {
   return (
     <div className="splash">
@@ -45,7 +78,7 @@ function Splash({ message }: { message: string }) {
 
 export default function App() {
   const route = useRoute();
-  const [user, setUser] = useState<AdminUser | null | undefined>(undefined);
+  const [user, setUser] = useState<SessionUser | null | undefined>(undefined);
   const [agents, setAgents] = useState<Agent[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -63,18 +96,30 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!user) return;
+    if (user?.role !== "admin") return;
     reloadAgents().catch((error) => {
       setLoadError(error instanceof ApiError ? error.message : "Не удалось загрузить агентов");
       setAgents([]);
     });
   }, [user, reloadAgents]);
 
+  // Роли не пересекаются: клиент не попадает в админские разделы, админ — в клиентский вход.
   useEffect(() => {
-    if (!user || agents === null || route.name !== "home") return;
-    if (agents.length > 0) go(`#/chat/${agents[0].id}`);
-    else go("#/admin");
-  }, [user, agents, route.name]);
+    if (!user) return;
+    if (user.role === "client" && (isAdminRoute(route) || route.name === "home" || route.name === "login")) {
+      go("#/client");
+      return;
+    }
+    if (user.role === "admin" && (route.name === "client" || route.name === "login" || route.name === "home")) {
+      go("#/admin");
+    }
+  }, [user, route]);
+
+  const onLogin = useCallback((next: SessionUser) => {
+    setUser(next);
+    setAgents(null);
+    go(next.role === "admin" ? "#/admin" : "#/client");
+  }, []);
 
   const onLogout = useCallback(async () => {
     try {
@@ -84,17 +129,69 @@ export default function App() {
     }
     setUser(null);
     setAgents(null);
-    go("#/admin");
+    go("#/login");
   }, []);
 
   if (user === undefined) return <Splash message="Проверяем вход…" />;
-  if (!user) return <Login onLogin={(next) => setUser(next)} />;
-  if (agents === null) return <Splash message="Загружаем агентов…" />;
 
-  if (route.name === "home") return <Splash message="Открываем чат…" />;
+  if (!user) {
+    const mode = route.name === "login" ? route.mode : route.name === "client" ? "client" : "admin";
+    return <Login mode={mode} onLogin={onLogin} />;
+  }
+
+  if (user.role === "client") {
+    const tab = route.name === "client" ? route.tab : "services";
+    return (
+      <>
+        {loadError && <div className="toast-error" role="alert">{loadError}</div>}
+        <ClientWorkspacePage
+          mode="client"
+          tab={tab}
+          onTab={(next) => go(`#/client/${next}`)}
+          onLogout={onLogout}
+        />
+      </>
+    );
+  }
+
+  if (route.name === "login" || route.name === "client" || route.name === "home") {
+    return <Splash message="Открываем панель…" />;
+  }
+
+  if (agents === null) return <Splash message="Загружаем агентов…" />;
 
   if (route.name === "usage") {
     return <UsagePage onBack={() => go("#/admin")} onLogout={onLogout} />;
+  }
+
+  if (route.name === "clients") {
+    return (
+      <>
+        {loadError && <div className="toast-error" role="alert">{loadError}</div>}
+        <AdminClientsPage
+          onOpenClient={(id) => go(`#/admin/clients/${encodeURIComponent(id)}`)}
+          onAgents={() => go("#/admin")}
+          onUsage={() => go("#/admin/usage")}
+          onLogout={onLogout}
+        />
+      </>
+    );
+  }
+
+  if (route.name === "client-workspace") {
+    return (
+      <>
+        {loadError && <div className="toast-error" role="alert">{loadError}</div>}
+        <ClientWorkspacePage
+          mode="admin"
+          clientId={route.clientId}
+          tab={route.tab}
+          onTab={(next) => go(`#/admin/clients/${encodeURIComponent(route.clientId)}/${next}`)}
+          onBack={() => go("#/admin/clients")}
+          onLogout={onLogout}
+        />
+      </>
+    );
   }
 
   if (route.name === "admin") {
@@ -105,6 +202,7 @@ export default function App() {
           agents={agents}
           onReload={reloadAgents}
           onOpenChat={(id) => go(`#/chat/${id}`)}
+          onClients={() => go("#/admin/clients")}
           onUsage={() => go("#/admin/usage")}
           onLogout={onLogout}
         />

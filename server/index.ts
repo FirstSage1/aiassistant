@@ -17,12 +17,16 @@ import {
   type AgentInput,
 } from "./agents.js";
 import {
-  userFromContext,
-  passwordMatches,
+  adminFromContext,
+  clientFromContext,
+  sessionFromContext,
   createSession,
+  passwordMatches,
   setSessionCookie,
   clearSessionCookie,
 } from "./auth.js";
+import { authenticateClient, getClient } from "./clients.js";
+import { registerAdminClients, registerWorkspaceRoutes } from "./client-api.js";
 import { getHandler, getStorage, disposeAgent, flushAll, closeAll } from "./chat.js";
 import {
   statusOf,
@@ -97,15 +101,31 @@ app.post("/api/auth/login", async (c) => {
   const key = clientKey(c);
   if (loginBlocked(key)) return c.json({ error: { kind: "too_many_attempts", message: "Слишком много попыток входа. Подождите 10 минут." } }, 429);
 
-  const body = (await c.req.json().catch(() => null)) as { password?: unknown } | null;
+  const body = (await c.req.json().catch(() => null)) as { login?: unknown; password?: unknown } | null;
   const password = typeof body?.password === "string" ? body.password : "";
+  const login = typeof body?.login === "string" ? body.login.trim() : "";
+
+  // Клиент входит по логину; администратор — только по своему паролю.
+  if (login) {
+    const client = authenticateClient(login, password);
+    if (!client) {
+      registerFailedLogin(key);
+      return c.json({ error: { kind: "invalid_credentials", message: "Неверный логин или пароль" } }, 401);
+    }
+    loginAttempts.delete(key);
+    const user = { id: client.id, role: "client" as const, name: client.name, clientId: client.id };
+    setSessionCookie(c, createSession(user));
+    return c.json({ user });
+  }
+
   if (!passwordMatches(password)) {
     registerFailedLogin(key);
     return c.json({ error: { kind: "invalid_password", message: "Неверный пароль" } }, 401);
   }
   loginAttempts.delete(key);
-  setSessionCookie(c, createSession());
-  return c.json({ user: { id: "admin", name: "Администратор" } });
+  const user = { id: "admin", role: "admin" as const, name: "Администратор" };
+  setSessionCookie(c, createSession(user));
+  return c.json({ user });
 });
 
 app.post("/api/auth/logout", (c) => {
@@ -114,25 +134,30 @@ app.post("/api/auth/logout", (c) => {
 });
 
 app.get("/api/auth/me", (c) => {
-  const user = userFromContext(c);
-  if (!user) return c.json({ error: { kind: "unauthorized" } }, 401);
-  return c.json({ user });
+  // Не вошедший — это не ошибка: страница входа открывается без шума в консоли.
+  return c.json({ user: sessionFromContext(c) });
 });
 
 app.use("/api/admin/*", async (c, next) => {
-  if (!userFromContext(c)) return c.json({ error: { kind: "unauthorized" } }, 401);
+  if (!adminFromContext(c)) return c.json({ error: { kind: "unauthorized" } }, 401);
+  await next();
+});
+
+app.use("/api/client/*", async (c, next) => {
+  if (!clientFromContext(c)) return c.json({ error: { kind: "unauthorized" } }, 401);
   await next();
 });
 
 app.use("/api/agents/*", async (c, next) => {
-  if (!userFromContext(c)) return c.json({ error: { kind: "unauthorized" } }, 401);
+  if (!adminFromContext(c)) return c.json({ error: { kind: "unauthorized" } }, 401);
   await next();
 });
 
 // --- Агенты ---------------------------------------------------------------
 
-function withTelegram<T extends { id: string }>(agent: T) {
-  return { ...agent, telegram: statusOf(agent.id), vk: vkStatusOf(agent.id) };
+function withTelegram<T extends { id: string; clientId?: string }>(agent: T) {
+  const client = agent.clientId ? getClient(agent.clientId) : undefined;
+  return { ...agent, clientName: client?.name ?? "", telegram: statusOf(agent.id), vk: vkStatusOf(agent.id) };
 }
 
 /** Публичный адрес, с которого открыли панель: по нему регистрируем приём Callback API ВК. */
@@ -198,6 +223,26 @@ app.delete("/api/admin/agents/:id", async (c) => {
   deleteAgent(id);
   removeAgentData(id);
   return c.json({ ok: true });
+});
+
+// --- Клиенты --------------------------------------------------------------
+// Клиентская панель и админское управление клиентами работают с одними данными:
+// админ открывает ту же панель по /api/admin/clients/:clientId и может править всё.
+
+registerWorkspaceRoutes(app, "/api/admin/clients/:clientId", (c) => c.req.param("clientId") ?? "", true);
+registerWorkspaceRoutes(app, "/api/client", (c) => clientFromContext(c)?.clientId ?? "", false);
+
+registerAdminClients(app, async (_clientId, agentIds, c) => {
+  // Клиента удалили: его агенты остаются, но перезапускаются уже без услуг и расписания.
+  for (const id of agentIds) {
+    await stopAgent(id);
+    await stopVkAgent(id);
+    disposeAgent(id);
+    const agent = getAgent(id);
+    if (!agent) continue;
+    await syncAgent(agent);
+    await syncVkAgent(agent, { publicBase: panelOrigin(c) });
+  }
 });
 
 // --- Приём Telegram: переключение режима -----------------------------------
