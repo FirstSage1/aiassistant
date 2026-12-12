@@ -138,7 +138,9 @@ function cleanBool(value: unknown, fallback: boolean): boolean {
 
 function normalize(input: AgentInput, existing?: Agent): AgentInput {
   const name = cleanString(input.name, "Название", 80, true);
-  const clientId = cleanString(input.clientId, "Клиент", 100);
+  // Если поле не передали при редактировании, привязка к клиенту сохраняется.
+  const rawClientId = input.clientId === undefined ? existing?.clientId : input.clientId;
+  const clientId = cleanString(rawClientId, "Клиент", 100);
   if (clientId && !getClient(clientId)) throw new ValidationError("Клиент не найден — обновите список и попробуйте снова");
   return {
     name,

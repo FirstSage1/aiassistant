@@ -264,6 +264,13 @@ const agent = await call("/api/admin/agents", {
 check("агент привязан к клиенту", agent.status === 201 && agent.data?.agent?.clientId === clientId, agent.data);
 const agentId = agent.data?.agent?.id;
 
+const kept = await call(`/api/admin/agents/${agentId}`, {
+  method: "PUT",
+  cookie: admin,
+  body: { name: `Секретарь ${login}`, instructions: "", webSearch: false },
+});
+check("правка без поля clientId не отвязывает агента", kept.status === 200 && kept.data?.agent?.clientId === clientId, kept.data);
+
 // --- Удаление -------------------------------------------------------------
 const removed = await call(`/api/admin/clients/${clientId}`, { method: "DELETE", cookie: admin });
 check("клиент удалён", removed.status === 200, removed.data);
