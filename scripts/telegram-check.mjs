@@ -17,6 +17,16 @@ const TOKEN = "101010:TEST-telegram-token";
 const BOT_USERNAME = "ai_secretary_test_bot";
 const TG_PORT = 3098;
 const DEEPSEEK_PORT = 3099;
+const deepseekBodies = [];
+
+function hasLowReasoning(body) {
+  try {
+    const parsed = JSON.parse(body);
+    return parsed?.thinking?.type === "enabled" && parsed?.reasoning_effort === "low";
+  } catch {
+    return false;
+  }
+}
 
 function update(id, text) {
   return {
@@ -94,11 +104,14 @@ function createTelegramMock() {
   return { state, server };
 }
 
-const deepseek = http.createServer((req, res) => {
+const deepseek = http.createServer(async (req, res) => {
   if (!req.url?.includes("/chat/completions")) {
     res.writeHead(404).end();
     return;
   }
+  let requestBody = "";
+  for await (const chunk of req) requestBody += chunk;
+  deepseekBodies.push(requestBody);
   res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache" });
   const id = `mock-${Date.now()}`;
   const chunks = ["Привет! ", "Я отвечаю ", "из Telegram-проверки."];
@@ -182,6 +195,7 @@ function tempDataDir() {
 }
 
 async function scenario(mode) {
+  deepseekBodies.length = 0;
   const mock = createTelegramMock();
   await listen(mock.server, TG_PORT);
   if (mode === "polling") mock.state.queue.push(update(1, "Привет, это проверка Telegram"));
@@ -251,6 +265,7 @@ async function scenario(mode) {
 
     await waitFor(() => mock.state.outbound.join("\n").includes("из Telegram-проверки"), 60_000, `ответ агента (${mode})`);
     check(mock.state.outbound.some((text) => text.includes("Привет")), "ответ агента ушёл в Telegram");
+    check(deepseekBodies.some(hasLowReasoning), "запрос к DeepSeek идёт с низким уровнем рассуждений");
 
     // Панель админа видит состояние бота.
     const login = await fetch(`${base}/api/auth/login`, {
@@ -295,6 +310,7 @@ async function scenario(mode) {
 }
 
 async function bridgeScenario() {
+  deepseekBodies.length = 0;
   const mock = createTelegramMock();
   await listen(mock.server, TG_PORT);
   mock.state.queue.push(update(10, "Привет через cron-мост"));
@@ -372,6 +388,7 @@ async function bridgeScenario() {
     const offsets = JSON.parse(fs.readFileSync(path.join(configDir, "offsets.json"), "utf8"));
     check(Number(offsets["tg-check"]?.offset ?? 0) > 10, `смещение обновлений: ${JSON.stringify(offsets)}`);
     check(mock.state.outbound.some((text) => text.includes("Привет")), "ответ ушёл в Telegram через мост");
+    check(deepseekBodies.some(hasLowReasoning), "в мосте запрос к DeepSeek идёт с низким уровнем рассуждений");
 
     // Панель показывает включённый мост и его ключ.
     const login = await fetch(`${base}/api/auth/login`, {

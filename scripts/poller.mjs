@@ -2,34 +2,47 @@
 /**
  * Cron-мост Telegram для LITE.HOST.
  *
- * Схема (см. инструкцию): входящие вебхуки от Telegram на shared-хостинг не доходят,
- * поэтому мост сам забирает обновления через getUpdates и передаёт их приложению
- * секретным адресом. Приложение отвечает агентом и пишет ответ в Telegram.
+ * Слушатель работает сменами «встык»: смена живёт до нескольких секунд после начала
+ * следующей минуты, следующий запуск по cron ждёт замок и сразу подхватывает смену.
+ * Замок — unix-сокет рядом со скриптом, поэтому лишних процессов (flock, sh) нет:
+ * один процесс Node, пара служебных потоков. Смещение сохраняется после каждой
+ * доставки — при передаче смены сообщения не теряются и не обрабатываются дважды.
  *
  * Конфиг рядом со скриптом — poller.config.json:
  *   { "baseUrl": "https://agent.aiassistan.ru", "key": "<ключ моста>" }
- * Ключ включается в панели: POST /api/admin/telegram/bridge (или раздел Telegram).
+ * Необязательные поля: heartbeatMs (пинг приложения, по умолчанию выключен —
+ * контейнер Amvera не засыпает), shiftOverlapMs, lockWaitMs, maxLongPollMs, verbose.
  *
- * Запуск из cron (раз в минуту, не чаще одной копии):
- *   * * * * * /usr/bin/flock -n ~/apps/telegram-poller/poller.lock \
- *     /opt/alt/alt-nodejs22/root/bin/node ~/apps/telegram-poller/poller.mjs \
- *     >> ~/apps/telegram-poller/poller.log 2>&1
+ * Запуск из cron (раз в минуту; замок и ожидание — внутри скрипта):
+ *   * * * * * exec env UV_THREADPOOL_SIZE=2 /opt/alt/alt-nodejs22/root/bin/node \
+ *     ~/apps/telegram-poller/poller.mjs >> ~/apps/telegram-poller/poller.log 2>&1
  */
 import fs from "node:fs";
 import path from "node:path";
 import http from "node:http";
 import https from "node:https";
+import net from "node:net";
 import dns from "node:dns/promises";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const WORK_DEADLINE_MS = 50_000;
-const startedAt = Date.now();
-let ticked = false;
+const SHIFT_OVERLAP_MS = 3000;
+const LOCK_WAIT_MS = 55_000;
+const MAX_LONG_POLL_MS = 25_000;
+const DNS_TTL_MS = 300_000;
+const SHIFT_TAIL_MS = 500;
+const ALLOWED_UPDATES = ["message", "edited_message", "callback_query"];
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
 
 function log(message) {
   const stamp = new Date().toISOString().replace("T", " ").slice(0, 19);
   console.log(`[${stamp}] ${message}`);
+}
+
+function numberOr(value, fallback) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
 function readConfig() {
@@ -47,19 +60,37 @@ function readConfig() {
     key: String(parsed.key),
     apiBase: String(parsed.apiBase || "https://api.telegram.org").replace(/\/+$/, ""),
     stateDir: parsed.stateDir ? path.resolve(here, parsed.stateDir) : here,
+    heartbeatMs: numberOr(parsed.heartbeatMs, 0),
+    heartbeatPath: String(parsed.heartbeatPath || "/api/health"),
+    shiftOverlapMs: numberOr(parsed.shiftOverlapMs, SHIFT_OVERLAP_MS),
+    lockWaitMs: numberOr(parsed.lockWaitMs, LOCK_WAIT_MS),
+    maxLongPollMs: numberOr(parsed.maxLongPollMs, MAX_LONG_POLL_MS),
+    verbose: parsed.verbose === true,
   };
 }
 
-/** Адреса узла: сначала IPv6 (на LITE.HOST IPv4 до api.telegram.org таймаутит), потом IPv4. */
+/** Имена адресов узла с запоминанием удачного: IPv6 первым (на LITE.HOST IPv4 до Telegram таймаутит). */
+const dnsCache = new Map();
+
 async function addressesOf(hostname) {
+  const cached = dnsCache.get(hostname);
+  if (cached && Date.now() - cached.at < DNS_TTL_MS) return cached;
+  let list;
   try {
-    const list = await dns.lookup(hostname, { all: true, verbatim: true });
-    const v6 = list.filter((item) => item.family === 6).map((item) => item.address);
-    const v4 = list.filter((item) => item.family === 4).map((item) => item.address);
-    return [...v6, ...v4];
+    const found = await dns.lookup(hostname, { all: true, verbatim: true });
+    const v6 = found.filter((item) => item.family === 6).map((item) => item.address);
+    const v4 = found.filter((item) => item.family === 4).map((item) => item.address);
+    list = [...v6, ...v4];
   } catch {
-    return [hostname];
+    list = [hostname];
   }
+  const entry = {
+    list: [...new Set(list)],
+    at: Date.now(),
+    lastGood: cached?.lastGood && list.includes(cached.lastGood) ? cached.lastGood : null,
+  };
+  dnsCache.set(hostname, entry);
+  return entry;
 }
 
 function once(url, options) {
@@ -75,6 +106,7 @@ function once(url, options) {
         port: target.port || (target.protocol === "https:" ? 443 : 80),
         path: `${target.pathname}${target.search}`,
         method: options.method ?? "GET",
+        agent: false,
         headers: {
           host: target.host,
           accept: "application/json",
@@ -108,14 +140,25 @@ function once(url, options) {
   });
 }
 
-/** Запрос с перебором адресов: IPv6 первым, IPv4 запасным. */
+/** Запрос с перебором адресов; удачный адрес запоминается и пробуется первым. */
 async function requestJson(url, options = {}) {
   const target = new URL(url);
-  const addresses = target.protocol === "https:" ? await addressesOf(target.hostname) : [target.hostname];
+  let entry = null;
+  let addresses;
+  if (target.protocol === "https:" || target.protocol === "http:") {
+    entry = await addressesOf(target.hostname);
+    addresses = entry.lastGood
+      ? [entry.lastGood, ...entry.list.filter((address) => address !== entry.lastGood)]
+      : entry.list;
+  } else {
+    addresses = [target.hostname];
+  }
   let lastError;
   for (const address of addresses) {
     try {
-      return await once(url, { ...options, address });
+      const response = await once(url, { ...options, address });
+      if (entry) entry.lastGood = address;
+      return response;
     } catch (error) {
       lastError = error;
     }
@@ -152,6 +195,103 @@ function writeOffsets(config, offsets) {
   fs.renameSync(temp, file);
 }
 
+function offsetOf(offsets, agentId) {
+  return Number(offsets[agentId]?.offset ?? 0) || 0;
+}
+
+/**
+ * Замок одним процессом: unix-сокет (или именованный канал на Windows для проверок).
+ * ОС освобождает его при падении слушателя; устаревший файл сокета уводим в сторону.
+ */
+function lockPathOf(config) {
+  if (process.platform === "win32") {
+    const hash = createHash("sha256").update(path.resolve(config.stateDir)).digest("hex").slice(0, 16);
+    return `\\\\.\\pipe\\agent-poller-${hash}`;
+  }
+  return path.join(config.stateDir, "poller.sock");
+}
+
+function listenOnSocket(server, socketPath) {
+  return new Promise((resolve, reject) => {
+    const onError = (error) => {
+      server.off("listening", onListening);
+      reject(error);
+    };
+    const onListening = () => {
+      server.off("error", onError);
+      resolve();
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(socketPath);
+  });
+}
+
+function socketIsAlive(socketPath) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let socket;
+    const done = (value) => {
+      if (settled) return;
+      settled = true;
+      socket?.destroy();
+      resolve(value);
+    };
+    socket = net.connect(socketPath);
+    socket.setTimeout(500, () => done(false));
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+  });
+}
+
+async function acquireLock(socketPath, waitMs) {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const server = net.createServer((socket) => socket.destroy());
+    try {
+      await listenOnSocket(server, socketPath);
+      server.on("error", (error) => log(`замок: ${error.message}`));
+      return server;
+    } catch (error) {
+      if (error?.code !== "EADDRINUSE") throw error;
+      const alive = await socketIsAlive(socketPath);
+      if (!alive) {
+        if (process.platform === "win32") {
+          await sleep(100);
+          continue;
+        }
+        // Хозяин замка погиб без уборки: уводим старый сокет в сторону и пробуем снова.
+        const stale = `${socketPath}.stale.${process.pid}.${Date.now()}`;
+        try {
+          fs.renameSync(socketPath, stale);
+          fs.rmSync(stale, { force: true });
+        } catch {
+          // сокет уже убрал другой ожидающий запуск
+        }
+        continue;
+      }
+      if (Date.now() >= deadline) return null;
+      await sleep(Math.min(200, Math.max(20, deadline - Date.now())));
+    }
+  }
+}
+
+function releaseLock(server, socketPath) {
+  if (process.platform !== "win32") {
+    // Сначала убираем имя: с этого момента следующий запуск может занять смену.
+    try {
+      fs.rmSync(socketPath, { force: true });
+    } catch {
+      // нечего убирать
+    }
+  }
+  try {
+    server?.close();
+  } catch {
+    // уже закрыт
+  }
+}
+
 async function loadBots(config) {
   const response = await requestJson(`${config.baseUrl}/api/telegram/bots`, {
     method: "GET",
@@ -178,69 +318,182 @@ async function deliver(config, bot, update) {
   }
 }
 
-async function tick(config, offsets) {
-  const { bots, disabled } = await loadBots(config);
-  if (disabled) {
-    log("мост выключен в приложении: приём идёт в приложении");
-    return;
-  }
-  if (!ticked) {
-    log(`тик: ботов с токеном ${bots.length}`);
-    ticked = true;
-  }
-  if (bots.length === 0) return;
-
+/** Один бот может стоять у нескольких агентов: токен опрашиваем один раз, доставляем каждому. */
+function groupBots(bots) {
+  const groups = new Map();
   for (const bot of bots) {
-    if (Date.now() - startedAt > WORK_DEADLINE_MS) return;
+    const token = String(bot.token);
+    let group = groups.get(token);
+    if (!group) {
+      group = { token, bots: [] };
+      groups.set(token, group);
+    }
+    group.bots.push(bot);
+  }
+  return [...groups.values()];
+}
+
+/** Слушатель держит соединения и ошибки, чтобы не сыпать одинаковыми строками в журнал. */
+function createLogger() {
+  const last = new Map();
+  return {
+    error(key, message) {
+      if (last.get(key) === message) return;
+      last.set(key, message);
+      log(message);
+    },
+    ok(key) {
+      last.delete(key);
+    },
+  };
+}
+
+async function pollGroup(config, group, offsets, shiftEnd, logger) {
+  const key = `group:${group.bots[0].agentId}`;
+  while (Date.now() < shiftEnd) {
+    const remaining = shiftEnd - Date.now();
+    if (remaining <= SHIFT_TAIL_MS) {
+      await sleep(remaining);
+      break;
+    }
+    const maxSec = Math.max(1, Math.floor(config.maxLongPollMs / 1000));
+    // Ждём обновления не дольше остатка смены; хвост оставляем на доставку и выход.
+    const timeoutSec = Math.min(maxSec, Math.max(0, Math.floor((remaining - 700) / 1000)));
+    const requestTimeout = Math.max(500, Math.min(remaining, timeoutSec * 1000 + 2000));
+    const offset = Math.min(...group.bots.map((bot) => offsetOf(offsets, bot.agentId)));
+    const started = Date.now();
+    let response;
     try {
-      const offset = Number(offsets[bot.agentId]?.offset ?? 0);
-      const response = await telegram(config, bot.token, "getUpdates", {
-        offset,
-        timeout: 4,
-        allowed_updates: ["message", "edited_message", "callback_query"],
-      });
-      if (!response?.ok) {
-        log(`${bot.agentId}: getUpdates ответил ${JSON.stringify(response?.description ?? response)}`);
-        continue;
-      }
-      for (const update of response.result ?? []) {
-        if (Date.now() - startedAt > WORK_DEADLINE_MS) return;
-        await deliver(config, bot, update);
-        offsets[bot.agentId] = { offset: update.update_id + 1 };
-        writeOffsets(config, offsets);
-        log(`${bot.agentId}: обновление ${update.update_id} передано`);
-      }
+      response = await telegram(
+        config,
+        group.token,
+        "getUpdates",
+        { offset, timeout: timeoutSec, allowed_updates: ALLOWED_UPDATES },
+        requestTimeout,
+      );
     } catch (error) {
       if (error?.conflict) {
-        log(`${bot.agentId}: в Telegram включён вебхук — снимаем его`);
+        logger.ok(key);
+        log(`${group.bots[0].agentId}: в Telegram включён вебхук — снимаем его`);
         try {
-          await telegram(config, bot.token, "deleteWebhook", { drop_pending_updates: false });
-          const info = await telegram(config, bot.token, "getWebhookInfo", {});
-          log(`${bot.agentId}: после снятия вебхук = ${JSON.stringify(info?.result?.url ?? null)}`);
+          await telegram(config, group.token, "deleteWebhook", { drop_pending_updates: false });
+          const info = await telegram(config, group.token, "getWebhookInfo", {});
+          log(`${group.bots[0].agentId}: после снятия вебхук = ${JSON.stringify(info?.result?.url ?? null)}`);
         } catch (inner) {
-          log(`${bot.agentId}: deleteWebhook не прошёл: ${inner.message}`);
+          log(`${group.bots[0].agentId}: deleteWebhook не прошёл: ${inner.message}`);
         }
         continue;
       }
-      log(`${bot.agentId}: ${error.message}`);
+      logger.error(key, `сбой: ${error.message}`);
+      await sleep(Math.min(2000, Math.max(0, shiftEnd - Date.now())));
+      continue;
+    }
+    logger.ok(key);
+    if (!response?.ok) {
+      logger.error(key, `${group.bots[0].agentId}: getUpdates ответил ${JSON.stringify(response?.description ?? response)}`);
+      await sleep(Math.min(2000, Math.max(0, shiftEnd - Date.now())));
+      continue;
+    }
+    const updates = response.result ?? [];
+    for (const update of updates) {
+      for (const bot of group.bots) {
+        if (update.update_id < offsetOf(offsets, bot.agentId)) continue;
+        try {
+          await deliver(config, bot, update);
+          offsets[bot.agentId] = { offset: update.update_id + 1 };
+          writeOffsets(config, offsets);
+          log(`${bot.agentId}: обновление ${update.update_id} передано`);
+          logger.ok(`bot:${bot.agentId}`);
+        } catch (error) {
+          logger.error(`bot:${bot.agentId}`, `${bot.agentId}: ${error.message}`);
+        }
+      }
+    }
+    // Сервер без длинного опроса (заглушка, прокси) отвечает сразу — не крутим цикл вхолостую.
+    if (updates.length === 0 && Date.now() - started < 1000) {
+      await sleep(Math.min(500, Math.max(0, shiftEnd - Date.now())));
     }
   }
 }
 
-async function main() {
-  const config = readConfig();
-  const offsets = readOffsets(config);
-  let lastError = null;
-  while (Date.now() - startedAt < WORK_DEADLINE_MS) {
+function startHeartbeat(config) {
+  if (!config.heartbeatMs || config.heartbeatMs < 1000) return null;
+  let busy = false;
+  const ping = () => {
+    if (busy) return;
+    busy = true;
+    requestJson(`${config.baseUrl}${config.heartbeatPath}`, { method: "GET", timeoutMs: 10_000 })
+      .catch(() => {
+        // приложение перезапускается — следующий пинг поднимет его
+      })
+      .finally(() => {
+        busy = false;
+      });
+  };
+  ping();
+  const timer = setInterval(ping, config.heartbeatMs);
+  timer.unref();
+  return timer;
+}
+
+async function runShift(config, offsets, shiftEnd, logger) {
+  let state;
+  let lastLoadError = null;
+  for (;;) {
     try {
-      await tick(config, offsets);
-      lastError = null;
+      state = await loadBots(config);
+      break;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (message !== lastError) log(`сбой: ${message}`);
-      lastError = message;
+      logger.error("main", `сбой: ${message}`);
+      lastLoadError = message;
+      if (Date.now() + 1000 >= shiftEnd) {
+        if (lastLoadError) log(`список ботов не получен до конца смены: ${lastLoadError}`);
+        return;
+      }
+      await sleep(Math.min(3000, Math.max(0, shiftEnd - Date.now())));
     }
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  logger.ok("main");
+  if (state.disabled) {
+    if (config.verbose) log("мост выключен в приложении: приём идёт в приложении");
+    return;
+  }
+  if (state.bots.length === 0) {
+    if (config.verbose) log("ботов с токеном нет");
+    return;
+  }
+  const groups = groupBots(state.bots);
+  for (const group of groups) {
+    if (group.bots.length > 1) {
+      log(`один токен у агентов ${group.bots.map((bot) => bot.agentId).join(", ")} — обновления получают все`);
+    }
+  }
+  if (config.verbose) log(`смена: ботов ${state.bots.length}, токенов ${groups.length}`);
+  await Promise.all(groups.map((group) => pollGroup(config, group, offsets, shiftEnd, logger)));
+}
+
+async function main() {
+  const config = readConfig();
+  const socketPath = lockPathOf(config);
+  const lock = await acquireLock(socketPath, config.lockWaitMs);
+  if (!lock) {
+    log(`замок занят дольше ${Math.round(config.lockWaitMs / 1000)} с — выхожу`);
+    return;
+  }
+  let heartbeat = null;
+  try {
+    const startedAt = Date.now();
+    const shiftEnd = Math.floor(startedAt / 60_000) * 60_000 + 60_000 + config.shiftOverlapMs;
+    if (config.verbose) {
+      log(`смена: ${new Date(startedAt).toISOString()} — ${new Date(shiftEnd).toISOString()}`);
+    }
+    const offsets = readOffsets(config);
+    heartbeat = startHeartbeat(config);
+    await runShift(config, offsets, shiftEnd, createLogger());
+  } finally {
+    if (heartbeat) clearInterval(heartbeat);
+    releaseLock(lock, socketPath);
   }
 }
 

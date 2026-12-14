@@ -18,6 +18,81 @@ const catalog = env.deepseekBaseUrl
 
 type Storage = ReturnType<typeof createSqliteChatStorage>;
 type Attachments = ReturnType<typeof createAttachments>;
+type StoredChat = NonNullable<Awaited<ReturnType<Storage["getChat"]>>>;
+
+/** Мессенджеры, для которых ответ важнее глубины рассуждений: «низкий» уровень вместо умолчания модели. */
+const MESSENGER_ORIGINS: ReadonlySet<string> = new Set(["telegram", "vk", "max"]);
+const FAST_REASONING = "low";
+const DEFAULT_MODEL_ID = "deepseek-4.1-flash";
+
+/** Уровень рассуждений по умолчанию у DeepSeek 4.1 Flash — high; для ботов ставим самый лёгкий доступный. */
+function fastReasoningOf(profile: (typeof catalog.models)[number] | undefined): string | undefined {
+  const levels = profile?.reasoning.levels ?? [];
+  if (levels.includes(FAST_REASONING)) return FAST_REASONING;
+  if (levels.includes("minimal")) return "minimal";
+  if (levels.includes("off")) return "off";
+  return undefined;
+}
+
+/** Выбор модели для нового чата: модель агента (если она есть у DeepSeek) и низкий reasoning. */
+function fastModelChoice(agent: Agent) {
+  const profile =
+    catalog.models.find((model) => model.id === agent.model && model.providerModelIds.deepseek) ??
+    catalog.models.find((model) => model.id === DEFAULT_MODEL_ID && model.providerModelIds.deepseek) ??
+    catalog.models.find((model) => model.providerModelIds.deepseek) ??
+    catalog.models[0];
+  const reasoning = fastReasoningOf(profile);
+  return {
+    modelId: profile?.id ?? DEFAULT_MODEL_ID,
+    providerId: "deepseek",
+    ...(reasoning ? { reasoning } : {}),
+  };
+}
+
+/**
+ * Старые чаты Telegram/ВК сохранили reasoning: "high" (умолчание SDK на момент создания).
+ * Для мессенджеров отдаём «low» без переписывания базы: человек в мессенджере уровень не выбирает.
+ */
+function fastMessengerChat(chat: StoredChat): StoredChat {
+  if (!chat.origin || !MESSENGER_ORIGINS.has(chat.origin) || chat.reasoning === FAST_REASONING) return chat;
+  return { ...chat, reasoning: FAST_REASONING };
+}
+
+function withFastMessengerReasoning(storage: Storage): Storage {
+  return new Proxy(storage, {
+    get(target, property, receiver) {
+      if (property === "getChat") {
+        return async (chatId: string) => {
+          const chat = await target.getChat(chatId);
+          return chat ? fastMessengerChat(chat) : chat;
+        };
+      }
+      if (property === "listChats") {
+        return async (...args: Parameters<Storage["listChats"]>) => {
+          const chats = await target.listChats(...args);
+          return chats.map(fastMessengerChat);
+        };
+      }
+      if (property === "findChatBySubject") {
+        return async (...args: Parameters<NonNullable<Storage["findChatBySubject"]>>) => {
+          const chat = target.findChatBySubject ? await target.findChatBySubject(...args) : null;
+          return chat ? fastMessengerChat(chat) : chat;
+        };
+      }
+      if (property === "createChat") {
+        return async (input: Parameters<Storage["createChat"]>[0]) => {
+          const next =
+            input.origin && MESSENGER_ORIGINS.has(input.origin)
+              ? { ...input, reasoning: FAST_REASONING }
+              : input;
+          return target.createChat(next);
+        };
+      }
+      const value = Reflect.get(target, property, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
 
 interface Runtime {
   storage: Storage;
@@ -70,9 +145,10 @@ function buildRuntime(agent: Agent, storage: Storage): Built {
 
   const { handler, service } = createChatServer({
     basePath: `/api/agents/${agent.id}/chat`,
-    storage,
+    storage: withFastMessengerReasoning(storage),
     resolveUser: async (request) => userFromRequest(request),
     catalog,
+    defaultChoice: fastModelChoice(agent),
     chatList: true,
     memory,
     attachments,
