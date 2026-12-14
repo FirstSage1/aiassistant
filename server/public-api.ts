@@ -5,6 +5,8 @@ import {
   createBooking,
   freeSlots,
   getBooking,
+  minutesOf,
+  nowIn,
   shiftDate,
   todayIn,
   updateBooking,
@@ -204,6 +206,10 @@ export function registerPublicApi(app: Hono): void {
     if (!booking) return unavailable("Запись не найдена");
     if (booking.status === "cancelled") {
       return c.json({ booking: publicBooking(booking), message: "Запись уже отменена" });
+    }
+    const today = todayIn(client);
+    if (booking.date < today || (booking.date === today && minutesOf(booking.start) <= nowIn(client))) {
+      return invalid("Запись уже прошла — изменить её нельзя");
     }
 
     try {
