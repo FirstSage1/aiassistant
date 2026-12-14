@@ -39,6 +39,7 @@ import { agentsForClient, detachClient, type Agent } from "./agents.js";
 import { statusOf as telegramStatusOf } from "./messengers.js";
 import { statusOf as vkStatusOf } from "./vk.js";
 import { notifyNewBooking, sendTelegramToOwner } from "./notifications.js";
+import { createBookingToken } from "./booking-token.js";
 
 /**
  * API панели клиента и админского управления клиентами.
@@ -348,6 +349,20 @@ export function registerWorkspaceRoutes(
     const booking = createBooking(resolved.client.id, { ...body, source: "panel" });
     notifyNewBooking(resolved.client, booking);
     return c.json({ booking }, 201);
+  }));
+
+  app.get(`${base}/bookings/:bookingId/manage-link`, route((c) => {
+    const resolved = resolve(c);
+    if ("response" in resolved) return resolved.response;
+    const bookingId = c.req.param("bookingId") ?? "";
+    const booking = getBooking(resolved.client.id, bookingId);
+    if (!booking) return notFound();
+    const manage = createBookingToken(resolved.client.id, booking.id);
+    return c.json({
+      token: manage.token,
+      expiresAt: manage.expiresAt,
+      path: `#/book/${encodeURIComponent(resolved.client.id)}/manage/${encodeURIComponent(booking.id)}/${manage.token}`,
+    });
   }));
 
   app.patch(`${base}/bookings/:bookingId`, route(async (c) => {

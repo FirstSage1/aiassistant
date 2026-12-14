@@ -6,6 +6,7 @@ import { AgentsAdmin } from "./pages/AgentsAdmin";
 import { AdminClientsPage } from "./pages/AdminClientsPage";
 import { ClientWorkspacePage, type ClientTab } from "./pages/ClientWorkspacePage";
 import { PublicBookingPage } from "./pages/PublicBookingPage";
+import { ManageBookingPage } from "./pages/ManageBookingPage";
 import { UsagePage } from "./pages/UsagePage";
 import { AgentChat } from "./pages/AgentChat";
 
@@ -18,7 +19,8 @@ type Route =
   | { name: "usage" }
   | { name: "chat"; agentId: string }
   | { name: "client"; tab: ClientTab }
-  | { name: "public-booking"; clientId: string };
+  | { name: "public-booking"; clientId: string }
+  | { name: "manage-booking"; clientId: string; bookingId: string; token: string };
 
 const CLIENT_TAB_KEYS: ClientTab[] = ["services", "masters", "schedule", "bookings", "settings"];
 
@@ -44,7 +46,17 @@ function parseRoute(hash: string): Route {
   }
 
   if (parts[0] === "client") return { name: "client", tab: parseTab(parts[1]) };
-  if (parts[0] === "book" && parts[1]) return { name: "public-booking", clientId: decodeURIComponent(parts[1]) };
+  if (parts[0] === "book" && parts[1]) {
+    if (parts[2] === "manage" && parts[3] && parts[4]) {
+      return {
+        name: "manage-booking",
+        clientId: decodeURIComponent(parts[1]),
+        bookingId: decodeURIComponent(parts[3]),
+        token: decodeURIComponent(parts[4]),
+      };
+    }
+    return { name: "public-booking", clientId: decodeURIComponent(parts[1]) };
+  }
   if (parts[0] === "chat" && parts[1]) return { name: "chat", agentId: decodeURIComponent(parts[1]) };
   return { name: "home" };
 }
@@ -139,6 +151,9 @@ export default function App() {
 
   // Публичная запись доступна без входа и не зависит от роли.
   if (route.name === "public-booking") return <PublicBookingPage clientId={route.clientId} />;
+  if (route.name === "manage-booking") {
+    return <ManageBookingPage clientId={route.clientId} bookingId={route.bookingId} token={route.token} />;
+  }
 
   if (!user) {
     const mode = route.name === "login" ? route.mode : route.name === "client" ? "client" : "admin";

@@ -60,3 +60,24 @@ export function notifyNewBooking(client: Client, booking: Booking): void {
     console.error("[notify] не удалось отправить уведомление", error);
   });
 }
+
+export type BookingChange = "rescheduled" | "cancelled";
+
+export function bookingChangedText(client: Client, booking: Booking, change: BookingChange): string {
+  const master = booking.masterName ? `\nМастер: ${booking.masterName}` : "";
+  const title = change === "cancelled" ? "Запись отменена" : "Запись перенесена";
+  return [
+    `${title} — ${client.name}`,
+    `${booking.date} в ${booking.start} (${booking.serviceName})${master}`,
+    `${booking.customerName}, ${booking.customerPhone}`,
+    `Источник: ${bookingSourceLabel(booking)}`,
+  ].join("\n");
+}
+
+/** Уведомление владельцу о переносе или отмене — тоже не блокирует ответ. */
+export function notifyBookingChanged(client: Client, booking: Booking, change: BookingChange): void {
+  if (!client.settings.notifyOnBooking || !client.settings.telegramChatId) return;
+  void sendTelegramToOwner(client, bookingChangedText(client, booking, change)).catch((error) => {
+    console.error("[notify] не удалось отправить уведомление об изменении", error);
+  });
+}

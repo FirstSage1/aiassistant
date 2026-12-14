@@ -313,6 +313,21 @@ export function BookingsTab({
     }
   }
 
+  async function copyManageLink(booking: Booking) {
+    try {
+      const link = await ws.manageLink(booking.id);
+      const url = `${window.location.origin}${window.location.pathname}${link.path}`;
+      try {
+        await navigator.clipboard.writeText(url);
+        window.alert("Ссылка для клиента скопирована. Отправьте её посетителю — по ней он сможет перенести или отменить запись.");
+      } catch {
+        window.prompt("Ссылка для клиента", url);
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Не удалось получить ссылку");
+    }
+  }
+
   const maxDate = shiftDate(today, client.settings.horizonDays);
 
   return (
@@ -451,6 +466,14 @@ export function BookingsTab({
                       </span>
                       <button className="btn btn-ghost btn-small" type="button" onClick={() => setEditing(booking)}>
                         Изменить
+                      </button>
+                      <button
+                        className="btn btn-ghost btn-small"
+                        type="button"
+                        onClick={() => copyManageLink(booking)}
+                        title="Скопировать ссылку для клиента"
+                      >
+                        Ссылка
                       </button>
                       <button className="icon-btn" type="button" onClick={() => cancel(booking)} aria-label="Отменить запись" title="Отменить запись">
                         ✕

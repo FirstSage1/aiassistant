@@ -338,6 +338,7 @@ export interface WorkspaceApi {
   createBooking: (input: BookingInput) => Promise<{ booking: Booking }>;
   updateBooking: (id: string, input: Partial<BookingInput>) => Promise<{ booking: Booking }>;
   cancelBooking: (id: string) => Promise<{ booking: Booking }>;
+  manageLink: (id: string) => Promise<{ token: string; expiresAt: string; path: string }>;
   notifications: () => Promise<Notifications>;
   markNotificationsSeen: () => Promise<{ ok: boolean; seenAt: string }>;
   testNotification: () => Promise<{ ok: boolean }>;
@@ -421,6 +422,8 @@ function workspace(base: string): WorkspaceApi {
       json<{ booking: Booking }>(`/bookings/${encodeURIComponent(id)}`, { method: "PATCH", body: input }),
     cancelBooking: (id) =>
       json<{ booking: Booking }>(`/bookings/${encodeURIComponent(id)}`, { method: "PATCH", body: { status: "cancelled" } }),
+    manageLink: (id) =>
+      json<{ token: string; expiresAt: string; path: string }>(`/bookings/${encodeURIComponent(id)}/manage-link`),
     notifications: () => json<Notifications>("/notifications"),
     markNotificationsSeen: () => json<{ ok: boolean; seenAt: string }>("/notifications/seen", { method: "POST" }),
     testNotification: () => json<{ ok: boolean }>("/notifications/test", { method: "POST" }),
@@ -455,13 +458,26 @@ export interface PublicSlots {
 
 export interface PublicBooking {
   id: string;
+  status: "active" | "cancelled";
   date: string;
   start: string;
   end: string;
+  serviceId: string;
   serviceName: string;
+  masterId: string;
   masterName: string;
   price: number;
   customerName: string;
+  customerPhone: string;
+  manageToken?: string;
+  manageExpiresAt?: string;
+}
+
+export interface ManagedBooking {
+  business: { id: string; name: string; contact: string; currency: string; timezone: string };
+  booking: PublicBooking;
+  masters: { id: string; name: string }[];
+  limits: { today: string; lastDate: string };
 }
 
 export interface PublicBookingInput {
@@ -488,6 +504,20 @@ export const publicApi = {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  manage: (clientId: string, bookingId: string, token: string) =>
+    request<ManagedBooking>(
+      `/api/public/${encodeURIComponent(clientId)}/bookings/${encodeURIComponent(bookingId)}/manage?token=${encodeURIComponent(token)}`,
+    ),
+  reschedule: (clientId: string, bookingId: string, token: string, date: string, start: string, masterId?: string) =>
+    request<{ booking: PublicBooking; message: string }>(
+      `/api/public/${encodeURIComponent(clientId)}/bookings/${encodeURIComponent(bookingId)}/manage`,
+      { method: "PATCH", body: JSON.stringify({ token, date, start, masterId }) },
+    ),
+  cancelManaged: (clientId: string, bookingId: string, token: string) =>
+    request<{ booking: PublicBooking; message: string }>(
+      `/api/public/${encodeURIComponent(clientId)}/bookings/${encodeURIComponent(bookingId)}/manage`,
+      { method: "PATCH", body: JSON.stringify({ token, action: "cancel" }) },
+    ),
 };
 
 export const api = {

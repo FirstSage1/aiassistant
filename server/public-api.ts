@@ -1,7 +1,18 @@
 import type { Context, Hono } from "hono";
-import { activeMasters, getClient, getService, ValidationError } from "./clients.js";
-import { createBooking, freeSlots, shiftDate, todayIn, windowsFor } from "./bookings.js";
-import { notifyNewBooking } from "./notifications.js";
+import { activeMasters, getClient, getService, ValidationError, type Client } from "./clients.js";
+import {
+  cancelBooking,
+  createBooking,
+  freeSlots,
+  getBooking,
+  shiftDate,
+  todayIn,
+  updateBooking,
+  windowsFor,
+  type Booking,
+} from "./bookings.js";
+import { notifyBookingChanged, notifyNewBooking } from "./notifications.js";
+import { createBookingToken, verifyBookingToken } from "./booking-token.js";
 
 /**
  * Публичная онлайн-запись: страница бизнеса без входа.
@@ -38,6 +49,48 @@ function unavailable(message = "Онлайн-запись недоступна")
 
 function invalid(message: string): Response {
   return Response.json({ error: { kind: "invalid", message } }, { status: 400 });
+}
+
+function forbidden(): Response {
+  return Response.json(
+    { error: { kind: "forbidden", message: "Ссылка недействительна или устарела" } },
+    { status: 403 },
+  );
+}
+
+function publicBooking(booking: Booking) {
+  return {
+    id: booking.id,
+    status: booking.status,
+    date: booking.date,
+    start: booking.start,
+    end: booking.end,
+    serviceId: booking.serviceId,
+    serviceName: booking.serviceName,
+    masterId: booking.masterId,
+    masterName: booking.masterName,
+    price: booking.price,
+    customerName: booking.customerName,
+    customerPhone: booking.customerPhone,
+  };
+}
+
+function managePayload(client: Client, booking: Booking) {
+  return {
+    business: {
+      id: client.id,
+      name: client.name,
+      contact: client.contact,
+      currency: client.settings.currency,
+      timezone: client.settings.timezone,
+    },
+    booking: publicBooking(booking),
+    masters: activeMasters(client).map((master) => ({ id: master.id, name: master.name })),
+    limits: {
+      today: todayIn(client),
+      lastDate: shiftDate(todayIn(client), client.settings.horizonDays),
+    },
+  };
 }
 
 export function registerPublicApi(app: Hono): void {
@@ -107,21 +160,70 @@ export function registerPublicApi(app: Hono): void {
     try {
       const booking = createBooking(client.id, { ...body, source: "public" });
       notifyNewBooking(client, booking);
+      const manage = createBookingToken(client.id, booking.id);
       return c.json(
         {
           booking: {
-            id: booking.id,
-            date: booking.date,
-            start: booking.start,
-            end: booking.end,
-            serviceName: booking.serviceName,
-            masterName: booking.masterName,
-            price: booking.price,
-            customerName: booking.customerName,
+            ...publicBooking(booking),
+            manageToken: manage.token,
+            manageExpiresAt: manage.expiresAt,
           },
         },
         201,
       );
+    } catch (error) {
+      if (error instanceof ValidationError) return invalid(error.message);
+      throw error;
+    }
+  });
+
+  // --- Управление записью по секретной ссылке ------------------------------
+
+  app.get("/api/public/:clientId/bookings/:bookingId/manage", (c) => {
+    if (!allow(`manage:${clientKey(c)}`, 60, 60_000)) return tooMany();
+    const client = getClient(c.req.param("clientId"));
+    if (!client || !client.active) return unavailable();
+    const bookingId = c.req.param("bookingId");
+    const token = c.req.query("token") ?? "";
+    const check = verifyBookingToken(token, client.id, bookingId);
+    if (check !== "ok") return forbidden();
+    const booking = getBooking(client.id, bookingId);
+    if (!booking) return unavailable("Запись не найдена");
+    return c.json(managePayload(client, booking));
+  });
+
+  app.patch("/api/public/:clientId/bookings/:bookingId/manage", async (c) => {
+    if (!allow(`manage:${clientKey(c)}`, 60, 60_000)) return tooMany();
+    const client = getClient(c.req.param("clientId"));
+    if (!client || !client.active) return unavailable();
+    const bookingId = c.req.param("bookingId");
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    const token = typeof body?.token === "string" ? body.token : "";
+    if (verifyBookingToken(token, client.id, bookingId) !== "ok") return forbidden();
+    const booking = getBooking(client.id, bookingId);
+    if (!booking) return unavailable("Запись не найдена");
+    if (booking.status === "cancelled") {
+      return c.json({ booking: publicBooking(booking), message: "Запись уже отменена" });
+    }
+
+    try {
+      if (body?.action === "cancel") {
+        const cancelled = cancelBooking(client.id, bookingId);
+        notifyBookingChanged(client, cancelled, "cancelled");
+        return c.json({ booking: publicBooking(cancelled), message: "Запись отменена" });
+      }
+
+      const date = typeof body?.date === "string" ? body.date : "";
+      const start = typeof body?.start === "string" ? body.start : "";
+      if (!date || !start) return invalid("Выберите новую дату и время");
+      const masterId = typeof body?.masterId === "string" ? body.masterId : undefined;
+      const updated = updateBooking(client.id, bookingId, {
+        date,
+        start,
+        ...(masterId === undefined ? {} : { masterId }),
+      });
+      notifyBookingChanged(client, updated, "rescheduled");
+      return c.json({ booking: publicBooking(updated), message: "Запись перенесена" });
     } catch (error) {
       if (error instanceof ValidationError) return invalid(error.message);
       throw error;

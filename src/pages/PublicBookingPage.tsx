@@ -25,6 +25,22 @@ export function PublicBookingPage({ clientId }: { clientId: string }) {
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [done, setDone] = useState<PublicBooking | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const managePath = done?.manageToken
+    ? `${window.location.origin}${window.location.pathname}#/book/${encodeURIComponent(clientId)}/manage/${encodeURIComponent(done.id)}/${done.manageToken}`
+    : "";
+
+  async function copyManageLink() {
+    if (!managePath) return;
+    try {
+      await navigator.clipboard.writeText(managePath);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      window.prompt("Скопируйте ссылку на управление записью", managePath);
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -152,8 +168,21 @@ export function PublicBookingPage({ clientId }: { clientId: string }) {
             {done.masterName && <div><span>Мастер</span><strong>{done.masterName}</strong></div>}
             {done.price > 0 && <div><span>Стоимость</span><strong>{money(done.price, info.business.currency)}</strong></div>}
           </div>
-          <p className="panel-note">Если планы поменяются, свяжитесь с бизнесом{info.business.contact ? `: ${info.business.contact}` : "."}</p>
-          <button className="btn btn-primary" type="button" onClick={reset}>Записаться ещё</button>
+          <p className="panel-note">
+            Сохраните ссылку на управление: по ней можно перенести запись или отменить её без звонка.
+          </p>
+          {managePath && (
+            <>
+              <a className="public-link" href={managePath}>{managePath}</a>
+              <div className="panel-actions public-success-actions">
+                <a className="btn btn-primary" href={managePath}>Управлять записью</a>
+                <button className="btn btn-ghost" type="button" onClick={copyManageLink}>
+                  {copied ? "Скопировано" : "Скопировать ссылку"}
+                </button>
+              </div>
+            </>
+          )}
+          <button className="btn btn-ghost" type="button" onClick={reset}>Записаться ещё</button>
         </div>
       </div>
     );

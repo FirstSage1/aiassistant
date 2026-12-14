@@ -1975,3 +1975,41 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+/* --- Управление записью по ссылке ---------------------------------------- */
+
+.public-manage {
+  max-width: 640px;
+}
+
+.public-success-actions {
+  justify-content: center;
+  flex-wrap: wrap;
+  margin: 14px 0;
+}
+
+.manage-actions {
+  margin-top: 18px;
+  flex-wrap: wrap;
+}
+
+.manage-editor {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--yk-border);
+}
+
+.manage-editor h2 {
+  margin: 0 0 12px;
+  font-size: 16px;
+}
+
+.manage-notice {
+  margin: 14px 0;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--yk-accent) 35%, var(--yk-border));
+  border-radius: 12px;
+  background: var(--yk-accent-soft);
+  color: var(--yk-accent-text);
+  font-size: 14px;
+}
