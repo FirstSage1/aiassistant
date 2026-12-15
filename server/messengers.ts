@@ -8,7 +8,8 @@ import { telegramBot, type TelegramMessengerBot } from "@ykurilov/agent-chat-mes
 import { env } from "./env.js";
 import { userFromRequest } from "./auth.js";
 import { listAgents, type Agent } from "./agents.js";
-import { getAttachments, getService } from "./chat.js";
+import { clearUserMemory, getAttachments, getService } from "./chat.js";
+import { conversationOpener, dialogResetTexts, withDialogResetCommand } from "./messenger-commands.js";
 import { getMessengerStore } from "./messenger-store.js";
 import { telegramMode, type TelegramMode } from "./telegram-settings.js";
 
@@ -143,12 +144,16 @@ export async function syncAgent(agent: Agent): Promise<void> {
 
     const messengers = createMessengers({
       store: await getMessengerStore(),
-      bots: [bot],
+      bots: [withDialogResetCommand(bot)],
       basePath,
       service: service as unknown as MessengerChatService,
       resolveUser: async (request) => userFromRequest(request),
       // Каждый человек в Telegram — свой собеседник агента: отдельная переписка и память.
       resolveAccount: async (account) => ({ userId: `tg:${account.externalUserId}` }),
+      // Сброс диалога: /сброс, /reset или штатный /new открывают новый чат и очищают память.
+      conversations: "many",
+      chatForConversation: conversationOpener(agent.id, "telegram", service, clearUserMemory),
+      texts: dialogResetTexts,
       ...(ingest ? { attachments: ingest } : {}),
       logError: (error) => console.error(`[telegram ${agent.id}]`, error),
     });

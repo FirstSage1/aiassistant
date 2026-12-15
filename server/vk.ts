@@ -8,7 +8,8 @@ import { vkBot } from "@ykurilov/agent-chat-messengers/vk";
 import { env } from "./env.js";
 import { userFromRequest } from "./auth.js";
 import { listAgents, type Agent } from "./agents.js";
-import { getAttachments, getService } from "./chat.js";
+import { clearUserMemory, getAttachments, getService } from "./chat.js";
+import { conversationOpener, dialogResetTexts, withDialogResetCommand } from "./messenger-commands.js";
 import { getMessengerStore } from "./messenger-store.js";
 import { clearConnection, readConnection, saveConnection } from "./vk-settings.js";
 
@@ -293,12 +294,16 @@ async function startBot(
 
   const messengers = createMessengers({
     store: await getMessengerStore(),
-    bots: [bot],
+    bots: [withDialogResetCommand(bot)],
     basePath: `/api/vk/${agent.id}`,
     service: service as unknown as MessengerChatService,
     resolveUser: async (request) => userFromRequest(request),
     // Каждый человек в ВК — свой собеседник агента: отдельная переписка и память.
     resolveAccount: async (account) => ({ userId: `vk:${account.externalUserId}` }),
+    // Сброс диалога: /сброс, /reset или штатный /new открывают новый чат и очищают память.
+    conversations: "many",
+    chatForConversation: conversationOpener(agent.id, "vk", service, clearUserMemory),
+    texts: dialogResetTexts,
     ...(ingest ? { attachments: ingest } : {}),
     logError: (error) => console.error(`[vk ${agent.id}]`, error),
   });

@@ -18,6 +18,7 @@ const catalog = env.deepseekBaseUrl
 
 type Storage = ReturnType<typeof createSqliteChatStorage>;
 type Attachments = ReturnType<typeof createAttachments>;
+type Memory = ReturnType<typeof createLongTermMemory>;
 type StoredChat = NonNullable<Awaited<ReturnType<Storage["getChat"]>>>;
 
 /** Мессенджеры, для которых ответ важнее глубины рассуждений: «низкий» уровень вместо умолчания модели. */
@@ -99,12 +100,14 @@ interface Runtime {
   handler?: ChatHandler;
   service?: ChatServerService;
   attachments?: Attachments;
+  memory?: Memory;
 }
 
 interface Built {
   handler: ChatHandler;
   service: ChatServerService;
   attachments?: Attachments;
+  memory?: Memory;
 }
 
 const runtimes = new Map<string, Runtime>();
@@ -166,7 +169,7 @@ function buildRuntime(agent: Agent, storage: Storage): Built {
     logInfo: (message) => console.info(`[agent ${agent.id}] ${message}`),
   });
 
-  return { handler, service, attachments };
+  return { handler, service, attachments, memory };
 }
 
 function ensureStorage(agent: Agent): Runtime {
@@ -189,6 +192,7 @@ async function ensureRuntime(agentId: string): Promise<Runtime | null> {
     runtime.handler = built.handler;
     runtime.service = built.service;
     runtime.attachments = built.attachments;
+    runtime.memory = built.memory;
     await built.handler.recoverInterruptedAnswers();
   }
   return runtime;
@@ -215,6 +219,17 @@ export function getStorage(agentId: string): Storage | null {
   const agent = getAgent(agentId);
   if (!agent) return null;
   return ensureStorage(agent).storage;
+}
+
+/**
+ * Очистить долгую память человека у агента. Нужно при сбросе диалога:
+ * новый чат не видит старую переписку, а записи памяти переживают чаты.
+ * Возвращает число удалённых записей; без памяти у агента — 0.
+ */
+export async function clearUserMemory(agentId: string, userId: string): Promise<number> {
+  const runtime = await ensureRuntime(agentId);
+  if (!runtime?.memory) return 0;
+  return runtime.memory.clear(userId);
 }
 
 export function disposeAgent(agentId: string): void {
