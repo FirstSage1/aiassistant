@@ -73,7 +73,7 @@ app.get("/api/health", (c) =>
   c.json({
     ok: true,
     name: "aiassistant-agent-hub",
-    features: ["messenger-dialog-reset", "booking-messenger-account"],
+    features: ["messenger-dialog-reset", "booking-messenger-account", "booking-full-phone"],
   }),
 );
 
