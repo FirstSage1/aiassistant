@@ -76,6 +76,9 @@ interface BookingsFile {
 
 const bookingsPath = path.join(env.dataDir, "bookings.json");
 
+/** Сколько последних прошедших записей показывать в карточке клиента. */
+const RECENT_HISTORY = 4;
+
 function load(): Booking[] {
   if (!fs.existsSync(bookingsPath)) return [];
   try {
@@ -300,13 +303,17 @@ export function getBooking(clientId: string, bookingId: string): Booking | undef
   return all().find((booking) => booking.id === bookingId && booking.clientId === clientId);
 }
 
-export function bookingStats(client: Client): { upcoming: number; next?: Booking } {
+export function bookingStats(client: Client): { upcoming: number; next?: Booking; history: number; recent: Booking[] } {
   const today = todayIn(client);
   const now = nowIn(client);
-  const rows = listBookings(client.id, { from: today }).filter(
-    (booking) => booking.date > today || minutesOf(booking.start) >= now,
+  const rows = listBookings(client.id);
+  const upcoming = rows.filter(
+    (booking) => booking.date > today || (booking.date === today && minutesOf(booking.start) >= now),
   );
-  return { upcoming: rows.length, next: rows[0] };
+  const history = rows.filter(
+    (booking) => booking.date < today || (booking.date === today && minutesOf(booking.start) < now),
+  );
+  return { upcoming: upcoming.length, next: upcoming[0], history: history.length, recent: history.slice(-RECENT_HISTORY).reverse() };
 }
 
 export function hasFutureBookings(clientId: string, serviceId: string): boolean {

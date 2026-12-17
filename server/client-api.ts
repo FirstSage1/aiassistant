@@ -108,7 +108,9 @@ export interface ClientSummary {
   servicesCount: number;
   mastersCount: number;
   upcoming: number;
+  history: number;
   nextBooking?: { date: string; start: string; customerName: string; serviceName: string };
+  recentBookings: { id: string; date: string; start: string; end: string; customerName: string; serviceName: string }[];
   agents: { id: string; name: string; emoji: string }[];
 }
 
@@ -125,6 +127,7 @@ export function clientSummary(client: Client): ClientSummary {
     servicesCount: client.services.filter((service) => service.active).length,
     mastersCount: activeMasters(client).length,
     upcoming: stats.upcoming,
+    history: stats.history,
     nextBooking: stats.next
       ? {
           date: stats.next.date,
@@ -133,6 +136,14 @@ export function clientSummary(client: Client): ClientSummary {
           serviceName: stats.next.serviceName,
         }
       : undefined,
+    recentBookings: stats.recent.map((booking) => ({
+      id: booking.id,
+      date: booking.date,
+      start: booking.start,
+      end: booking.end,
+      customerName: booking.customerName,
+      serviceName: booking.serviceName,
+    })),
     agents: agentsForClient(client.id).map((agent) => ({ id: agent.id, name: agent.name, emoji: agent.emoji })),
   };
 }

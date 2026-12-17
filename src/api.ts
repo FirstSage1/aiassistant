@@ -278,7 +278,9 @@ export interface ClientSummary {
   servicesCount: number;
   mastersCount: number;
   upcoming: number;
+  history: number;
   nextBooking?: { date: string; start: string; customerName: string; serviceName: string };
+  recentBookings: { id: string; date: string; start: string; end: string; customerName: string; serviceName: string }[];
   agents: { id: string; name: string; emoji: string }[];
 }
 

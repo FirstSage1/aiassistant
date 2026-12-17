@@ -29,7 +29,9 @@ function ClientCard({
         {client.mastersCount > 0 && (
           <span className="chip">{client.mastersCount} {plural(client.mastersCount, "мастер", "мастера", "мастеров")}</span>
         )}
-        <span className="chip">{client.upcoming} {plural(client.upcoming, "запись", "записи", "записей")}</span>
+        <span className="chip">
+          {client.upcoming} {plural(client.upcoming, "запись", "записи", "записей")} впереди
+        </span>
         {client.agents.map((agent) => (
           <span className="chip chip-agent" key={agent.id}>{agent.emoji} {agent.name}</span>
         ))}
@@ -41,8 +43,32 @@ function ClientCard({
           Ближайшая: {formatDateShort(client.nextBooking.date)} в {client.nextBooking.start} — {client.nextBooking.customerName},
           {" "}{client.nextBooking.serviceName}
         </p>
-      ) : (
+      ) : client.history === 0 ? (
         <p className="client-next muted">Записей пока нет</p>
+      ) : null}
+
+      {client.history > 0 && (
+        <div className="client-history">
+          <div className="client-history-head">
+            <span>История записей</span>
+            <span>{client.history}</span>
+          </div>
+          <ul className="client-history-list">
+            {client.recentBookings.map((booking) => (
+              <li key={booking.id}>
+                <span className="client-history-when">
+                  {formatDateShort(booking.date)}, {booking.start}–{booking.end}
+                </span>
+                <span className="client-history-who">
+                  <strong>{booking.customerName}</strong> · {booking.serviceName}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {client.history > client.recentBookings.length && (
+            <p className="client-history-more">и ещё {client.history - client.recentBookings.length}</p>
+          )}
+        </div>
       )}
 
       <div className="agent-card-actions">

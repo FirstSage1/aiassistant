@@ -758,6 +758,67 @@ body {
   line-height: 1.5;
 }
 
+.client-history {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--yk-border);
+}
+
+.client-history-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--yk-muted);
+  font-size: 12px;
+}
+
+.client-history-head > span:last-child {
+  color: var(--yk-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.client-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.client-history-list li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.client-history-when {
+  color: var(--yk-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.client-history-who {
+  min-width: 0;
+  color: var(--yk-text);
+  overflow-wrap: anywhere;
+}
+
+.client-history-who strong {
+  font-weight: 600;
+}
+
+.client-history-more {
+  margin: 0;
+  color: var(--yk-faint);
+  font-size: 12px;
+}
+
 .chip-agent {
   color: var(--yk-accent-text);
   background: var(--yk-accent-soft);
