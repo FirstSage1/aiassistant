@@ -175,6 +175,7 @@ function ResizableAgentPanel(props: BasePanelProps) {
           aria-valuemin={bounds.min}
           aria-valuemax={bounds.max}
           aria-valuenow={width}
+          aria-valuetext={`${width} px`}
           tabIndex={0}
           title="Потяните, чтобы изменить ширину"
           style={{ right: width - HANDLE_WIDTH / 2 }}
