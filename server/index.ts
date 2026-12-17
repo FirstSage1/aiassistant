@@ -211,7 +211,7 @@ app.put("/api/admin/agents/:id", async (c) => {
     const agent = updateAgent(id, input);
     await stopAgent(id);
     await stopVkAgent(id);
-    disposeAgent(id);
+    await disposeAgent(id);
     await syncAgent(agent);
     await syncVkAgent(agent, { publicBase: panelOrigin(c) });
     return c.json({ agent: withTelegram(agent) });
@@ -226,7 +226,7 @@ app.delete("/api/admin/agents/:id", async (c) => {
   if (!getAgent(id)) return c.json({ error: { kind: "not_found" } }, 404);
   await stopAgent(id);
   await stopVkAgent(id);
-  disposeAgent(id);
+  await disposeAgent(id);
   deleteAgent(id);
   removeAgentData(id);
   return c.json({ ok: true });
@@ -245,7 +245,7 @@ registerAdminClients(app, async (_clientId, agentIds, c) => {
   for (const id of agentIds) {
     await stopAgent(id);
     await stopVkAgent(id);
-    disposeAgent(id);
+    await disposeAgent(id);
     const agent = getAgent(id);
     if (!agent) continue;
     await syncAgent(agent);
@@ -383,7 +383,7 @@ async function shutdown(signal: string): Promise<void> {
   await stopVk();
   await flushAll();
   await closeMessengerStore();
-  closeAll();
+  await closeAll();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 10_000).unref();
 }

@@ -237,10 +237,17 @@ export async function clearUserMemory(agentId: string, userId: string): Promise<
   return runtime.memory.clear(userId);
 }
 
-export function disposeAgent(agentId: string): void {
+export async function disposeAgent(agentId: string): Promise<void> {
   const runtime = runtimes.get(agentId);
   if (!runtime) return;
   runtimes.delete(agentId);
+  try {
+    // Штатная остановка SDK до закрытия SQLite: иначе фоновые проверки
+    // брошенных ответов и пачек продолжат работать с закрытой базой.
+    await runtime.handler?.flush();
+  } catch (error) {
+    console.error(`[agent ${agentId}] сбой остановки`, error);
+  }
   try {
     runtime.storage.close();
   } catch (error) {
@@ -261,8 +268,8 @@ export async function flushAll(): Promise<void> {
   await Promise.all(tasks);
 }
 
-export function closeAll(): void {
+export async function closeAll(): Promise<void> {
   for (const agentId of [...runtimes.keys()]) {
-    disposeAgent(agentId);
+    await disposeAgent(agentId);
   }
 }
