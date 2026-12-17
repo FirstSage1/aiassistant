@@ -8,6 +8,7 @@ import {
 import { AgentPanel } from "@ykurilov/agent-chat-skin-oduvanchik/chat";
 import { API_BASE, api, ApiError, type Agent, type SessionUser } from "./api";
 import { Logo } from "./components/Logo";
+import { resizableMasterSkin } from "./components/MasterResizablePanel";
 import { Login } from "./pages/Login";
 import { AgentsAdmin } from "./pages/AgentsAdmin";
 import { AdminClientsPage } from "./pages/AdminClientsPage";
@@ -320,12 +321,11 @@ export default function App() {
       browserTools={masterBrowserTools}
       onDataChanged={onMasterDataChanged}
       mode="overlay"
-      width={420}
     >
       {loadError && <div className="toast-error" role="alert">{loadError}</div>}
       <MasterPlace description={place} />
       {content}
-      <AgentPanel launcher={false} />
+      <AgentPanel launcher={false} skin={resizableMasterSkin} />
     </AgentPanelProvider>
   );
 }

@@ -34,7 +34,7 @@ agent-app/
 │   ├── App.tsx        # вход, hash-маршруты #/admin, #/admin/clients, #/client, #/chat/<id>
 │   ├── pages/         # Login, AgentsAdmin, AdminClientsPage, ClientWorkspacePage, UsagePage, AgentChat
 │   │   └── client/    # вкладки панели клиента: Services, Schedule, Bookings, Settings
-│   └── components/    # AgentForm, ClientForm, MasterButton, Logo
+│   └── components/    # AgentForm, ClientForm, MasterButton, MasterResizablePanel, Logo
 ├── deploy/            # systemd, nginx, setup-vds.sh, инструкция
 ├── scripts/           # mock-deepseek, ui-check, clients-check, clients-ui-check, chat-check, telegram-check
 └── dist/              # сборка фронтенда (для agent.aiassistan.ru)
@@ -70,6 +70,9 @@ agent-app/
   перечитывают данные (список агентов, клиентов, панель клиента, расходы).
 - Браузерный инструмент `open_page` открывает нужный раздел панели на экране пользователя.
   Место на экране (какой раздел открыт) SDK передаёт мастеру автоматически.
+- Левую границу панели можно перетаскивать: ширина сохраняется в браузере. Работает и с
+  клавиатуры (`←`/`→`, Shift — крупный шаг, Home/End — пределы), двойной клик возвращает 420 px.
+  На узких экранах (≤ 640 px) панель по-прежнему занимает всю ширину.
 - Токены Telegram/ВК мастеру не показываются: он видит только, задан ли токен, и может принять
   новый токен через `update_agent`.
 

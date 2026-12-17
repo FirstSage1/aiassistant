@@ -2074,3 +2074,79 @@ body {
   color: var(--yk-accent-text);
   font-size: 14px;
 }
+
+/* --- Агент-мастер: перетаскиваемая граница панели ------------------------- */
+
+.master-panel-resizer {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  z-index: 45;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+  outline: none;
+}
+
+.master-panel-resizer[hidden] {
+  display: none;
+}
+
+.master-panel-resizer::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: var(--yk-border-strong);
+  opacity: 0.7;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+}
+
+.master-panel-resizer::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  background: var(--yk-border-strong);
+  opacity: 0.8;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+}
+
+.master-panel-resizer:hover::before,
+.master-panel-resizer:hover::after,
+.master-panel-resizer:focus-visible::before,
+.master-panel-resizer:focus-visible::after,
+.master-panel-resizer[data-dragging="true"]::before,
+.master-panel-resizer[data-dragging="true"]::after {
+  background: var(--yk-accent);
+  opacity: 1;
+}
+
+.master-panel-resizer:focus-visible {
+  outline: 2px solid var(--yk-accent);
+  outline-offset: -3px;
+  border-radius: 6px;
+}
+
+body.master-panel-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+body.master-panel-resizing * {
+  cursor: col-resize !important;
+}
+
+@media (max-width: 640px) {
+  .master-panel-resizer {
+    display: none;
+  }
+}
