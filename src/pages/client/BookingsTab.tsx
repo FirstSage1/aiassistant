@@ -3,11 +3,38 @@ import {
   ApiError,
   type Availability,
   type Booking,
+  type BookingMessenger,
   type ClientProfile,
   type Service,
   type WorkspaceApi,
 } from "../../api";
-import { formatDateRu, money, shiftDate, sourceLabel, todayIn, weekdayRu } from "./utils";
+import {
+  formatDateRu,
+  messengerAccountLabel,
+  messengerAccountUrl,
+  money,
+  shiftDate,
+  sourceLabel,
+  todayIn,
+  weekdayRu,
+} from "./utils";
+
+function MessengerAccount({ account }: { account: BookingMessenger }) {
+  const label = messengerAccountLabel(account);
+  const url = messengerAccountUrl(account);
+  if (!url) return <span className="booking-messenger">{label}</span>;
+  return (
+    <a
+      className="booking-messenger"
+      href={url}
+      target="_blank"
+      rel="noreferrer"
+      title="Открыть чат в мессенджере"
+    >
+      {label}
+    </a>
+  );
+}
 
 function endOf(start: string, durationMinutes: number): string {
   const [hours, minutes] = start.split(":").map(Number);
@@ -458,6 +485,7 @@ export function BookingsTab({
                       <strong>{booking.customerName}</strong>
                       <span>{booking.serviceName} · {money(booking.price, client.settings.currency)}</span>
                       <a href={`tel:${booking.customerPhone.replace(/[^\d+]/g, "")}`}>{booking.customerPhone}</a>
+                      {booking.customerMessenger && <MessengerAccount account={booking.customerMessenger} />}
                       {booking.comment && <small>{booking.comment}</small>}
                     </div>
                     <div className="booking-side">

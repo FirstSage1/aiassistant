@@ -127,7 +127,7 @@ function buildRuntime(agent: Agent, storage: Storage): Built {
   fs.mkdirSync(dataDir, { recursive: true });
 
   const client = agent.clientId ? getClient(agent.clientId) : undefined;
-  const bookingTools = client ? createBookingTools(agent.id) : undefined;
+  const hasBookingTools = Boolean(client);
 
   const attachments: Attachments | undefined = agent.attachments
     ? createAttachments({
@@ -158,11 +158,16 @@ function buildRuntime(agent: Agent, storage: Storage): Built {
     allowedOrigins: env.frontendOrigins,
     agent: {
       instructions: buildInstructions(agent, Boolean(webTools), client),
-      tools: webTools || bookingTools
-        ? (model) => ({ ...(webTools ? webTools(model) : {}), ...(bookingTools ?? {}) })
+      tools: webTools || hasBookingTools
+        ? (model) => ({
+            ...(webTools ? webTools(model) : {}),
+            // Инструменты записи собираются на ход: так они знают владельца чата
+            // и могут сохранить аккаунт Telegram/ВК рядом с телефоном.
+            ...(hasBookingTools ? createBookingTools(agent.id, { ownerId: model.ownerId }) : {}),
+          })
         : undefined,
       // Запись — действие с последствием: не даём двум вызовам идти одновременно.
-      ...(bookingTools ? { sequentialTools: ["booking_create"] } : {}),
+      ...(hasBookingTools ? { sequentialTools: ["booking_create"] } : {}),
       ...(client ? { timeZone: client.settings.timezone } : {}),
     },
     logError: (message, error) => console.error(`[agent ${agent.id}] ${message}`, error ?? ""),

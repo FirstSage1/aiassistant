@@ -70,7 +70,11 @@ app.use(
 );
 
 app.get("/api/health", (c) =>
-  c.json({ ok: true, name: "aiassistant-agent-hub", features: ["messenger-dialog-reset"] }),
+  c.json({
+    ok: true,
+    name: "aiassistant-agent-hub",
+    features: ["messenger-dialog-reset", "booking-messenger-account"],
+  }),
 );
 
 // --- Вход -----------------------------------------------------------------

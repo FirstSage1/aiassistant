@@ -26,6 +26,16 @@ import {
 
 export type BookingSource = "ai" | "panel" | "public";
 
+export type BookingMessengerName = "telegram" | "vk" | "max";
+
+/** Аккаунт человека в мессенджере: по нему бизнес может написать ему сам. */
+export interface BookingMessenger {
+  messenger: BookingMessengerName;
+  externalUserId: string;
+  name: string;
+  username?: string;
+}
+
 export interface Booking {
   id: string;
   clientId: string;
@@ -42,6 +52,8 @@ export interface Booking {
   masterName: string;
   customerName: string;
   customerPhone: string;
+  /** Если запись создал ИИ в Telegram/ВК — аккаунт человека для быстрой связи. */
+  customerMessenger?: BookingMessenger;
   comment: string;
   /** Откуда пришла запись: ИИ-секретарь, панель или публичная страница. */
   source: BookingSource;
@@ -60,6 +72,27 @@ export interface BookingInput {
   comment?: unknown;
   source?: unknown;
   status?: unknown;
+}
+
+/** Данные аккаунта передаёт только инструмент ИИ, не API панели или публичной страницы. */
+export interface CreateBookingOptions {
+  customerMessenger?: BookingMessenger;
+}
+
+function normalizeMessenger(value: BookingMessenger | undefined): BookingMessenger | undefined {
+  if (!value) return undefined;
+  const messenger = value.messenger;
+  if (messenger !== "telegram" && messenger !== "vk" && messenger !== "max") return undefined;
+  const externalUserId = String(value.externalUserId ?? "").trim();
+  const name = String(value.name ?? "").trim();
+  if (!externalUserId || !name) return undefined;
+  const username = String(value.username ?? "").replace(/^@+/, "").trim();
+  return {
+    messenger,
+    externalUserId: externalUserId.slice(0, 100),
+    name: name.slice(0, 200),
+    ...(username ? { username: username.slice(0, 100) } : {}),
+  };
 }
 
 export interface Slot {
@@ -377,7 +410,11 @@ function availableDateHint(client: Client): string {
   return `Запись открыта с ${todayIn(client)} по ${shiftDate(todayIn(client), client.settings.horizonDays)}`;
 }
 
-export function createBooking(clientId: string, input: BookingInput): Booking {
+export function createBooking(
+  clientId: string,
+  input: BookingInput,
+  options: CreateBookingOptions = {},
+): Booking {
   const client = getClient(clientId);
   if (!client) throw new ValidationError("Клиент не найден");
 
@@ -427,6 +464,7 @@ export function createBooking(clientId: string, input: BookingInput): Booking {
   const comment = cleanString(input.comment, "Комментарий", 1_000, false);
   const source: BookingSource =
     input.source === "panel" || input.source === "public" ? input.source : "ai";
+  const customerMessenger = normalizeMessenger(options.customerMessenger);
 
   const now = new Date().toISOString();
   const booking: Booking = {
@@ -443,6 +481,7 @@ export function createBooking(clientId: string, input: BookingInput): Booking {
     masterName: master.name,
     customerName,
     customerPhone,
+    ...(customerMessenger ? { customerMessenger } : {}),
     comment,
     source,
     status: "active",

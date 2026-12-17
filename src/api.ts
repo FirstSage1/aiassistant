@@ -212,6 +212,13 @@ export interface ClientWorkspace {
   agents: AgentSummary[];
 }
 
+export interface BookingMessenger {
+  messenger: "telegram" | "vk" | "max";
+  externalUserId: string;
+  name: string;
+  username?: string;
+}
+
 export interface Booking {
   id: string;
   clientId: string;
@@ -226,6 +233,7 @@ export interface Booking {
   masterName: string;
   customerName: string;
   customerPhone: string;
+  customerMessenger?: BookingMessenger;
   comment: string;
   source: "ai" | "panel" | "public";
   status: "active" | "cancelled";

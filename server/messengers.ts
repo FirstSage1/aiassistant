@@ -10,6 +10,7 @@ import { userFromRequest } from "./auth.js";
 import { listAgents, type Agent } from "./agents.js";
 import { clearUserMemory, getAttachments, getService } from "./chat.js";
 import { conversationOpener, dialogResetTexts, withDialogResetCommand } from "./messenger-commands.js";
+import { rememberMessengerAccount } from "./messenger-accounts.js";
 import { getMessengerStore } from "./messenger-store.js";
 import { telegramMode, type TelegramMode } from "./telegram-settings.js";
 
@@ -149,7 +150,12 @@ export async function syncAgent(agent: Agent): Promise<void> {
       service: service as unknown as MessengerChatService,
       resolveUser: async (request) => userFromRequest(request),
       // Каждый человек в Telegram — свой собеседник агента: отдельная переписка и память.
-      resolveAccount: async (account) => ({ userId: `tg:${account.externalUserId}` }),
+      resolveAccount: async (account) => {
+        const userId = `tg:${account.externalUserId}`;
+        // Пригодится инструменту записи: сохранить аккаунт рядом с телефоном.
+        rememberMessengerAccount(userId, account);
+        return { userId };
+      },
       // Сброс диалога: /сброс, /reset или штатный /new открывают новый чат и очищают память.
       conversations: "many",
       chatForConversation: conversationOpener(agent.id, "telegram", service, clearUserMemory),

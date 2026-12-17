@@ -10,6 +10,7 @@ import { userFromRequest } from "./auth.js";
 import { listAgents, type Agent } from "./agents.js";
 import { clearUserMemory, getAttachments, getService } from "./chat.js";
 import { conversationOpener, dialogResetTexts, withDialogResetCommand } from "./messenger-commands.js";
+import { rememberMessengerAccount } from "./messenger-accounts.js";
 import { getMessengerStore } from "./messenger-store.js";
 import { clearConnection, readConnection, saveConnection } from "./vk-settings.js";
 
@@ -299,7 +300,12 @@ async function startBot(
     service: service as unknown as MessengerChatService,
     resolveUser: async (request) => userFromRequest(request),
     // Каждый человек в ВК — свой собеседник агента: отдельная переписка и память.
-    resolveAccount: async (account) => ({ userId: `vk:${account.externalUserId}` }),
+    resolveAccount: async (account) => {
+      const userId = `vk:${account.externalUserId}`;
+      // Пригодится инструменту записи: сохранить аккаунт рядом с телефоном.
+      rememberMessengerAccount(userId, account);
+      return { userId };
+    },
     // Сброс диалога: /сброс, /reset или штатный /new открывают новый чат и очищают память.
     conversations: "many",
     chatForConversation: conversationOpener(agent.id, "vk", service, clearUserMemory),

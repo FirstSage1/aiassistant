@@ -17,6 +17,7 @@ import {
   windowsFor,
   type Booking,
 } from "./bookings.js";
+import { messengerAccountOf } from "./messenger-accounts.js";
 import { notifyBookingChanged, notifyNewBooking } from "./notifications.js";
 
 /**
@@ -292,7 +293,10 @@ export function bookingInstructions(client: Client): string {
   ].join("\n");
 }
 
-export function createBookingTools(agentId: string): ToolSet {
+export function createBookingTools(
+  agentId: string,
+  context: { ownerId?: string } = {},
+): ToolSet {
   return {
     booking_info: tool({
       description:
@@ -422,15 +426,20 @@ export function createBookingTools(agentId: string): ToolSet {
         });
         if (guard) return { ok: false, error: guard };
         try {
-          const booking = createBooking(client.id, {
-            serviceId,
-            date,
-            start,
-            customerName,
-            customerPhone,
-            comment,
-            source: "ai",
-          });
+          const booking = createBooking(
+            client.id,
+            {
+              serviceId,
+              date,
+              start,
+              customerName,
+              customerPhone,
+              comment,
+              source: "ai",
+            },
+            // В веб-чате и у записей из панели/онлайн-записи аккаунта мессенджера нет.
+            { customerMessenger: messengerAccountOf(context.ownerId) },
+          );
           notifyNewBooking(client, booking);
           return {
             ok: true,

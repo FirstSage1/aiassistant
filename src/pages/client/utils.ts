@@ -1,5 +1,7 @@
 /** Мелочи панели клиента: даты в часовом поясе бизнеса, деньги, подписи. */
 
+import type { BookingMessenger } from "../../api";
+
 export function todayIn(timeZone: string): string {
   try {
     const parts = new Intl.DateTimeFormat("en-CA", {
@@ -78,4 +80,25 @@ export const SOURCE_LABELS: Record<string, string> = {
 
 export function sourceLabel(source: string): string {
   return SOURCE_LABELS[source] ?? source;
+}
+
+/** Подпись аккаунта мессенджера рядом с телефоном посетителя. */
+export function messengerAccountLabel(account: BookingMessenger): string {
+  if (account.messenger === "telegram") {
+    return account.username ? `Telegram: @${account.username}` : `Telegram: ${account.name}`;
+  }
+  if (account.messenger === "vk") return `VK: ${account.name}`;
+  return `MAX: ${account.name}`;
+}
+
+/** Ссылка, открывающая диалог с посетителем в его мессенджере. */
+export function messengerAccountUrl(account: BookingMessenger): string {
+  const externalId = encodeURIComponent(account.externalUserId);
+  if (account.messenger === "telegram") {
+    return account.username
+      ? `https://t.me/${encodeURIComponent(account.username)}`
+      : `tg://user?id=${externalId}`;
+  }
+  if (account.messenger === "vk") return `https://vk.com/write${externalId}`;
+  return "";
 }
