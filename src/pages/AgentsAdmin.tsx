@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, ApiError, type Agent, type ClientSummary, type TelegramSettings } from "../api";
 import { Logo } from "../components/Logo";
 import { AgentForm } from "../components/AgentForm";
+import { MasterButton } from "../components/MasterButton";
 
 function AgentCard({ agent, onOpen, onEdit }: { agent: Agent; onOpen: () => void; onEdit: () => void }) {
   const capabilities = [
@@ -64,6 +65,7 @@ export function AgentsAdmin({
   onClients,
   onUsage,
   onLogout,
+  dataVersion = 0,
 }: {
   agents: Agent[];
   onReload: () => Promise<void>;
@@ -71,6 +73,7 @@ export function AgentsAdmin({
   onClients: () => void;
   onUsage: () => void;
   onLogout: () => void;
+  dataVersion?: number;
 }) {
   const [editing, setEditing] = useState<Agent | "new" | null>(null);
   const [telegram, setTelegram] = useState<TelegramSettings | null>(null);
@@ -81,7 +84,7 @@ export function AgentsAdmin({
   useEffect(() => {
     api.telegramSettings().then(setTelegram).catch(() => setTelegram(null));
     api.listClients().then((result) => setClients(result.clients)).catch(() => setClients([]));
-  }, []);
+  }, [dataVersion]);
 
   async function toggleBridge(enable: boolean) {
     if (telegramBusy) return;
@@ -120,6 +123,7 @@ export function AgentsAdmin({
           </div>
         </div>
         <div className="admin-top-actions">
+          <MasterButton />
           <button className="btn btn-ghost" type="button" onClick={onClients}>Клиенты</button>
           <button className="btn btn-ghost" type="button" onClick={onUsage}>Расходы</button>
           <button className="btn btn-ghost" type="button" onClick={onLogout}>Выйти</button>

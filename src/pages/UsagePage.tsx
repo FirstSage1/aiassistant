@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, ApiError, type UsageResponse } from "../api";
 import { Logo } from "../components/Logo";
+import { MasterButton } from "../components/MasterButton";
 
 function formatUsd(value: number): string {
   if (value === 0) return "$0";
@@ -11,7 +12,7 @@ function formatTokens(value: number): string {
   return new Intl.NumberFormat("ru-RU").format(value);
 }
 
-export function UsagePage({ onBack, onLogout }: { onBack: () => void; onLogout: () => void }) {
+export function UsagePage({ onBack, onLogout, dataVersion = 0 }: { onBack: () => void; onLogout: () => void; dataVersion?: number }) {
   const [data, setData] = useState<UsageResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -24,7 +25,7 @@ export function UsagePage({ onBack, onLogout }: { onBack: () => void; onLogout: 
     return () => {
       alive = false;
     };
-  }, []);
+  }, [dataVersion]);
 
   return (
     <div className="admin-page">
@@ -37,6 +38,7 @@ export function UsagePage({ onBack, onLogout }: { onBack: () => void; onLogout: 
           </div>
         </div>
         <div className="admin-top-actions">
+          <MasterButton />
           <button className="btn btn-ghost" type="button" onClick={onBack}>← К агентам</button>
           <button className="btn btn-ghost" type="button" onClick={onLogout}>Выйти</button>
         </div>

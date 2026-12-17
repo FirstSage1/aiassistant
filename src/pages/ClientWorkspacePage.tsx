@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, type ClientWorkspace, type Notifications } from "../api";
 import { Logo } from "../components/Logo";
+import { MasterButton } from "../components/MasterButton";
 import { BookingsTab } from "./client/BookingsTab";
 import { MastersTab } from "./client/MastersTab";
 import { ScheduleTab } from "./client/ScheduleTab";
@@ -33,6 +34,7 @@ export function ClientWorkspacePage({
   onTab,
   onBack,
   onLogout,
+  dataVersion = 0,
 }: {
   mode: "admin" | "client";
   clientId?: string;
@@ -40,6 +42,7 @@ export function ClientWorkspacePage({
   onTab: (tab: ClientTab) => void;
   onBack?: () => void;
   onLogout: () => void;
+  dataVersion?: number;
 }) {
   const [data, setData] = useState<ClientWorkspace | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -76,7 +79,7 @@ export function ClientWorkspacePage({
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, dataVersion]);
 
   // На вкладке «Записи» счётчик гасит сама вкладка, поэтому опрос там не нужен.
   useEffect(() => {
@@ -127,6 +130,7 @@ export function ClientWorkspacePage({
           </div>
         </div>
         <div className="admin-top-actions">
+          {mode === "admin" && <MasterButton />}
           {notifications && notifications.unseen > 0 && (
             <button
               className="btn btn-ghost notification-pill"

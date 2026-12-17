@@ -1,7 +1,8 @@
 import { useMemo } from "react";
 import { AppShellChatWorkspace } from "@ykurilov/agent-chat-skin-oduvanchik/chat";
 import { attachmentsClient } from "@ykurilov/agent-chat-attachments/react";
-import { SquaresFour, ChartLineUp } from "@phosphor-icons/react";
+import { useAgentPanel } from "@ykurilov/agent-chat-react/panel";
+import { SquaresFour, ChartLineUp, Robot } from "@phosphor-icons/react";
 import { API_BASE, apiFetch, type Agent } from "../api";
 import { Logo } from "../components/Logo";
 
@@ -21,6 +22,7 @@ export function AgentChat({
   onLogout: () => void;
 }) {
   const chatApi = `${API_BASE}/api/agents/${agent.id}/chat`;
+  const masterPanel = useAgentPanel();
 
   const shell = useMemo(
     () => ({
@@ -28,6 +30,7 @@ export function AgentChat({
       navigation: [
         { id: "agents", label: "Все агенты", icon: SquaresFour, onSelect: onAdmin },
         { id: "usage", label: "Расходы", icon: ChartLineUp, onSelect: onUsage },
+        { id: "master", label: "Мастер", icon: Robot, onSelect: () => masterPanel.setOpen(true) },
       ],
       groups: [
         {
@@ -52,7 +55,7 @@ export function AgentChat({
       },
       storageKey: "aiassistant-nav",
     }),
-    [agents, agent.id, onAdmin, onUsage, onOpenAgent, onLogout],
+    [agents, agent.id, onAdmin, onUsage, onOpenAgent, onLogout, masterPanel],
   );
 
   return (

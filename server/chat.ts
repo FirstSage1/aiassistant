@@ -12,7 +12,7 @@ import { getClient, type Client } from "./clients.js";
 import { bookingInstructions, createBookingTools } from "./booking-tools.js";
 import { userFromRequest } from "./auth.js";
 
-const catalog = env.deepseekBaseUrl
+export const catalog = env.deepseekBaseUrl
   ? extendCatalog(standardCatalog, { connectProviders: { deepseek: { baseURL: env.deepseekBaseUrl } } })
   : standardCatalog;
 
@@ -36,9 +36,9 @@ function fastReasoningOf(profile: (typeof catalog.models)[number] | undefined): 
 }
 
 /** Выбор модели для нового чата: модель агента (если она есть у DeepSeek) и низкий reasoning. */
-function fastModelChoice(agent: Agent) {
+function fastModelChoiceFor(modelId: string) {
   const profile =
-    catalog.models.find((model) => model.id === agent.model && model.providerModelIds.deepseek) ??
+    catalog.models.find((model) => model.id === modelId && model.providerModelIds.deepseek) ??
     catalog.models.find((model) => model.id === DEFAULT_MODEL_ID && model.providerModelIds.deepseek) ??
     catalog.models.find((model) => model.providerModelIds.deepseek) ??
     catalog.models[0];
@@ -48,6 +48,15 @@ function fastModelChoice(agent: Agent) {
     providerId: "deepseek",
     ...(reasoning ? { reasoning } : {}),
   };
+}
+
+function fastModelChoice(agent: Agent) {
+  return fastModelChoiceFor(agent.model);
+}
+
+/** Модель служебных чатов приложения (например, агента-мастера): та же, что по умолчанию у агентов. */
+export function defaultFastModelChoice() {
+  return fastModelChoiceFor(DEFAULT_MODEL_ID);
 }
 
 /**

@@ -6,16 +6,8 @@ import path from "node:path";
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import { env, assertConfig, isProd } from "./env.js";
-import {
-  listAgents,
-  getAgent,
-  createAgent,
-  updateAgent,
-  deleteAgent,
-  removeAgentData,
-  ValidationError,
-  type AgentInput,
-} from "./agents.js";
+import { listAgents, getAgent, ValidationError, type AgentInput } from "./agents.js";
+import { createAgentAndConnect, deleteAgentAndData, restartAgents, updateAgentAndReconnect } from "./admin-actions.js";
 import {
   adminFromContext,
   clientFromContext,
@@ -28,11 +20,10 @@ import {
 import { authenticateClient, getClient } from "./clients.js";
 import { registerAdminClients, registerWorkspaceRoutes } from "./client-api.js";
 import { registerPublicApi } from "./public-api.js";
-import { getHandler, getStorage, disposeAgent, flushAll, closeAll } from "./chat.js";
+import { getHandler, getStorage, flushAll, closeAll } from "./chat.js";
+import { getMasterHandler, flushMaster, closeMaster } from "./master.js";
 import {
   statusOf,
-  syncAgent,
-  stopAgent,
   startAll as startTelegram,
   stopAll as stopTelegram,
   handleWebhook,
@@ -41,8 +32,6 @@ import {
 } from "./messengers.js";
 import {
   statusOf as vkStatusOf,
-  syncAgent as syncVkAgent,
-  stopAgent as stopVkAgent,
   startAll as startVk,
   stopAll as stopVk,
   handleWebhook as handleVkWebhook,
@@ -73,7 +62,7 @@ app.get("/api/health", (c) =>
   c.json({
     ok: true,
     name: "aiassistant-agent-hub",
-    features: ["messenger-dialog-reset", "booking-messenger-account", "booking-full-phone"],
+    features: ["messenger-dialog-reset", "booking-messenger-account", "booking-full-phone", "admin-master"],
   }),
 );
 
@@ -193,9 +182,7 @@ app.get("/api/admin/agents", (c) => c.json({ agents: listAgents().map(withTelegr
 app.post("/api/admin/agents", async (c) => {
   try {
     const input = (await c.req.json()) as AgentInput;
-    const agent = createAgent(input);
-    await syncAgent(agent);
-    await syncVkAgent(agent, { publicBase: panelOrigin(c) });
+    const agent = await createAgentAndConnect(input, panelOrigin(c));
     return c.json({ agent: withTelegram(agent) }, 201);
   } catch (error) {
     if (error instanceof ValidationError) return c.json({ error: { kind: "invalid", message: error.message } }, 400);
@@ -208,12 +195,7 @@ app.put("/api/admin/agents/:id", async (c) => {
   if (!getAgent(id)) return c.json({ error: { kind: "not_found" } }, 404);
   try {
     const input = (await c.req.json()) as AgentInput;
-    const agent = updateAgent(id, input);
-    await stopAgent(id);
-    await stopVkAgent(id);
-    await disposeAgent(id);
-    await syncAgent(agent);
-    await syncVkAgent(agent, { publicBase: panelOrigin(c) });
+    const agent = await updateAgentAndReconnect(id, input, panelOrigin(c));
     return c.json({ agent: withTelegram(agent) });
   } catch (error) {
     if (error instanceof ValidationError) return c.json({ error: { kind: "invalid", message: error.message } }, 400);
@@ -224,11 +206,7 @@ app.put("/api/admin/agents/:id", async (c) => {
 app.delete("/api/admin/agents/:id", async (c) => {
   const id = c.req.param("id");
   if (!getAgent(id)) return c.json({ error: { kind: "not_found" } }, 404);
-  await stopAgent(id);
-  await stopVkAgent(id);
-  await disposeAgent(id);
-  deleteAgent(id);
-  removeAgentData(id);
+  await deleteAgentAndData(id);
   return c.json({ ok: true });
 });
 
@@ -242,15 +220,7 @@ registerPublicApi(app);
 
 registerAdminClients(app, async (_clientId, agentIds, c) => {
   // Клиента удалили: его агенты остаются, но перезапускаются уже без услуг и расписания.
-  for (const id of agentIds) {
-    await stopAgent(id);
-    await stopVkAgent(id);
-    await disposeAgent(id);
-    const agent = getAgent(id);
-    if (!agent) continue;
-    await syncAgent(agent);
-    await syncVkAgent(agent, { publicBase: panelOrigin(c) });
-  }
+  await restartAgents(agentIds, panelOrigin(c));
 });
 
 // --- Приём Telegram: переключение режима -----------------------------------
@@ -321,6 +291,18 @@ async function dispatchChat(c: Context): Promise<Response> {
 app.all("/api/agents/:agentId/chat", dispatchChat);
 app.all("/api/agents/:agentId/chat/*", dispatchChat);
 
+// --- Агент-мастер ---------------------------------------------------------
+// Служебный чат администратора для управления приложением. Закрыт проверкой
+// /api/admin/* выше и ещё раз — resolveUser внутри обработчика.
+
+async function dispatchMaster(c: Context): Promise<Response> {
+  const handler = await getMasterHandler();
+  return handler.fetch(c.req.raw);
+}
+
+app.all("/api/admin/master", dispatchMaster);
+app.all("/api/admin/master/*", dispatchMaster);
+
 // --- Мессенджеры ----------------------------------------------------------
 // Список ботов для cron-моста на хостинге: токены отдаются только по ключу моста.
 app.get("/api/telegram/bots", (c) => {
@@ -370,6 +352,7 @@ const server = serve({ fetch: app.fetch, port: env.port }, (info) => {
 for (const agent of listAgents()) {
   await getHandler(agent.id).catch((error) => console.error(`[agent ${agent.id}] не удалось подготовить`, error));
 }
+await getMasterHandler().catch((error) => console.error("[master] не удалось подготовить", error));
 
 await startTelegram().catch((error) => console.error("[telegram] не удалось поднять ботов", error));
 await startVk().catch((error) => console.error("[vk] не удалось поднять сообщества", error));
@@ -382,8 +365,10 @@ async function shutdown(signal: string): Promise<void> {
   await stopTelegram();
   await stopVk();
   await flushAll();
+  await flushMaster();
   await closeMessengerStore();
   await closeAll();
+  await closeMaster();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 10_000).unref();
 }

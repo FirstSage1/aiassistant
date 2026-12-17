@@ -1,10 +1,17 @@
-import { useCallback, useEffect, useState } from "react";
-import { api, ApiError, type Agent, type SessionUser } from "./api";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  AgentPanelProvider,
+  useAgentPlace,
+  type AppDataChange,
+  type BrowserToolFunction,
+} from "@ykurilov/agent-chat-react/panel";
+import { AgentPanel } from "@ykurilov/agent-chat-skin-oduvanchik/chat";
+import { API_BASE, api, ApiError, type Agent, type SessionUser } from "./api";
 import { Logo } from "./components/Logo";
 import { Login } from "./pages/Login";
 import { AgentsAdmin } from "./pages/AgentsAdmin";
 import { AdminClientsPage } from "./pages/AdminClientsPage";
-import { ClientWorkspacePage, type ClientTab } from "./pages/ClientWorkspacePage";
+import { CLIENT_TABS, ClientWorkspacePage, type ClientTab } from "./pages/ClientWorkspacePage";
 import { PublicBookingPage } from "./pages/PublicBookingPage";
 import { ManageBookingPage } from "./pages/ManageBookingPage";
 import { UsagePage } from "./pages/UsagePage";
@@ -75,6 +82,50 @@ const go = (hash: string) => {
   if (window.location.hash !== hash) window.location.hash = hash;
 };
 
+function asText(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+/** Браузерные инструменты агента-мастера: выполняются на открытой вкладке панели. */
+const masterBrowserTools: Record<string, BrowserToolFunction> = {
+  open_page: (input) => {
+    const value = (input ?? {}) as { page?: unknown; clientId?: unknown; tab?: unknown; agentId?: unknown };
+    const page = asText(value.page);
+    if (page === "agents") {
+      go("#/admin");
+      return { ok: true, page };
+    }
+    if (page === "clients") {
+      go("#/admin/clients");
+      return { ok: true, page };
+    }
+    if (page === "usage") {
+      go("#/admin/usage");
+      return { ok: true, page };
+    }
+    if (page === "client") {
+      const clientId = asText(value.clientId);
+      if (!clientId) throw new Error("Не указан clientId");
+      const tab = parseTab(asText(value.tab) || undefined);
+      go(`#/admin/clients/${encodeURIComponent(clientId)}/${tab}`);
+      return { ok: true, page, clientId, tab };
+    }
+    if (page === "agent_chat") {
+      const agentId = asText(value.agentId);
+      if (!agentId) throw new Error("Не указан agentId");
+      go(`#/chat/${encodeURIComponent(agentId)}`);
+      return { ok: true, page, agentId };
+    }
+    throw new Error("Неизвестный раздел. Используй agents, clients, usage, client или agent_chat.");
+  },
+};
+
+/** Рассказывает мастеру, какой раздел сейчас открыт у администратора. */
+function MasterPlace({ description }: { description: string }) {
+  useAgentPlace({ description });
+  return null;
+}
+
 const isAdminRoute = (route: Route): boolean =>
   route.name === "admin" ||
   route.name === "clients" ||
@@ -96,6 +147,7 @@ export default function App() {
   const [user, setUser] = useState<SessionUser | null | undefined>(undefined);
   const [agents, setAgents] = useState<Agent[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [dataVersion, setDataVersion] = useState(0);
 
   useEffect(() => {
     api
@@ -109,6 +161,15 @@ export default function App() {
     setAgents(result.agents);
     setLoadError(null);
   }, []);
+
+  // Агент-мастер сообщает, что изменил данные: страницы перечитывают их.
+  const onMasterDataChanged = useCallback(
+    (change: AppDataChange) => {
+      if (change.tag === "agents") void reloadAgents();
+      setDataVersion((value) => value + 1);
+    },
+    [reloadAgents],
+  );
 
   useEffect(() => {
     if (user?.role !== "admin") return;
@@ -181,79 +242,90 @@ export default function App() {
 
   if (agents === null) return <Splash message="Загружаем агентов…" />;
 
+  let content: ReactNode;
+  let place = "Панель администратора";
+
   if (route.name === "usage") {
-    return <UsagePage onBack={() => go("#/admin")} onLogout={onLogout} />;
-  }
-
-  if (route.name === "clients") {
-    return (
-      <>
-        {loadError && <div className="toast-error" role="alert">{loadError}</div>}
-        <AdminClientsPage
-          onOpenClient={(id) => go(`#/admin/clients/${encodeURIComponent(id)}`)}
-          onAgents={() => go("#/admin")}
-          onUsage={() => go("#/admin/usage")}
-          onLogout={onLogout}
-        />
-      </>
+    content = <UsagePage onBack={() => go("#/admin")} onLogout={onLogout} dataVersion={dataVersion} />;
+    place = "Раздел «Расходы на модели»";
+  } else if (route.name === "clients") {
+    content = (
+      <AdminClientsPage
+        onOpenClient={(id) => go(`#/admin/clients/${encodeURIComponent(id)}`)}
+        onAgents={() => go("#/admin")}
+        onUsage={() => go("#/admin/usage")}
+        onLogout={onLogout}
+        dataVersion={dataVersion}
+      />
     );
-  }
-
-  if (route.name === "client-workspace") {
-    return (
-      <>
-        {loadError && <div className="toast-error" role="alert">{loadError}</div>}
-        <ClientWorkspacePage
-          mode="admin"
-          clientId={route.clientId}
-          tab={route.tab}
-          onTab={(next) => go(`#/admin/clients/${encodeURIComponent(route.clientId)}/${next}`)}
-          onBack={() => go("#/admin/clients")}
-          onLogout={onLogout}
-        />
-      </>
+    place = "Раздел «Клиенты» — список клиентов";
+  } else if (route.name === "client-workspace") {
+    const tabLabel = CLIENT_TABS.find((item) => item.key === route.tab)?.label ?? route.tab;
+    content = (
+      <ClientWorkspacePage
+        mode="admin"
+        clientId={route.clientId}
+        tab={route.tab}
+        onTab={(next) => go(`#/admin/clients/${encodeURIComponent(route.clientId)}/${next}`)}
+        onBack={() => go("#/admin/clients")}
+        onLogout={onLogout}
+        dataVersion={dataVersion}
+      />
     );
-  }
-
-  if (route.name === "admin") {
-    return (
-      <>
-        {loadError && <div className="toast-error" role="alert">{loadError}</div>}
-        <AgentsAdmin
+    place = `Панель клиента ${route.clientId}, вкладка «${tabLabel}»`;
+  } else if (route.name === "admin") {
+    content = (
+      <AgentsAdmin
+        agents={agents}
+        onReload={reloadAgents}
+        onOpenChat={(id) => go(`#/chat/${id}`)}
+        onClients={() => go("#/admin/clients")}
+        onUsage={() => go("#/admin/usage")}
+        onLogout={onLogout}
+        dataVersion={dataVersion}
+      />
+    );
+    place = "Раздел «Агенты» — список агентов";
+  } else {
+    const agent = agents.find((item) => item.id === route.agentId);
+    if (!agent) {
+      content = (
+        <div className="empty-state empty-state-page">
+          <div className="empty-icon" aria-hidden="true">🤖</div>
+          <h2>Агент не найден</h2>
+          <p>Возможно, его удалили. Вернитесь к списку агентов.</p>
+          <button className="btn btn-primary" type="button" onClick={() => go("#/admin")}>К агентам</button>
+        </div>
+      );
+      place = "Чат агента не найден";
+    } else {
+      content = (
+        <AgentChat
+          agent={agent}
           agents={agents}
-          onReload={reloadAgents}
-          onOpenChat={(id) => go(`#/chat/${id}`)}
-          onClients={() => go("#/admin/clients")}
+          onOpenAgent={(id) => go(`#/chat/${id}`)}
+          onAdmin={() => go("#/admin")}
           onUsage={() => go("#/admin/usage")}
           onLogout={onLogout}
         />
-      </>
-    );
-  }
-
-  const agent = agents.find((item) => item.id === route.agentId);
-  if (!agent) {
-    return (
-      <div className="empty-state empty-state-page">
-        <div className="empty-icon" aria-hidden="true">🤖</div>
-        <h2>Агент не найден</h2>
-        <p>Возможно, его удалили. Вернитесь к списку агентов.</p>
-        <button className="btn btn-primary" type="button" onClick={() => go("#/admin")}>К агентам</button>
-      </div>
-    );
+      );
+      place = `Чат с агентом «${agent.name}» (${agent.id})`;
+    }
   }
 
   return (
-    <>
+    <AgentPanelProvider
+      api={`${API_BASE}/api/admin/master`}
+      userKey="admin"
+      browserTools={masterBrowserTools}
+      onDataChanged={onMasterDataChanged}
+      mode="overlay"
+      width={420}
+    >
       {loadError && <div className="toast-error" role="alert">{loadError}</div>}
-      <AgentChat
-        agent={agent}
-        agents={agents}
-        onOpenAgent={(id) => go(`#/chat/${id}`)}
-        onAdmin={() => go("#/admin")}
-        onUsage={() => go("#/admin/usage")}
-        onLogout={onLogout}
-      />
-    </>
+      <MasterPlace description={place} />
+      {content}
+      <AgentPanel launcher={false} />
+    </AgentPanelProvider>
   );
 }

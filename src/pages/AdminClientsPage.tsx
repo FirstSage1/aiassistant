@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, type ClientSummary } from "../api";
 import { ClientForm } from "../components/ClientForm";
 import { Logo } from "../components/Logo";
+import { MasterButton } from "../components/MasterButton";
 import { formatDateShort, plural } from "./client/utils";
 
 function ClientCard({
@@ -84,11 +85,13 @@ export function AdminClientsPage({
   onAgents,
   onUsage,
   onLogout,
+  dataVersion = 0,
 }: {
   onOpenClient: (id: string) => void;
   onAgents: () => void;
   onUsage: () => void;
   onLogout: () => void;
+  dataVersion?: number;
 }) {
   const [clients, setClients] = useState<ClientSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -107,7 +110,7 @@ export function AdminClientsPage({
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, dataVersion]);
 
   return (
     <div className="admin-page">
@@ -120,6 +123,7 @@ export function AdminClientsPage({
           </div>
         </div>
         <div className="admin-top-actions">
+          <MasterButton />
           <button className="btn btn-ghost" type="button" onClick={onAgents}>Агенты</button>
           <button className="btn btn-ghost" type="button" onClick={onUsage}>Расходы</button>
           <button className="btn btn-ghost" type="button" onClick={onLogout}>Выйти</button>
