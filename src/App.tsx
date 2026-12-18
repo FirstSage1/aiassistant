@@ -324,7 +324,7 @@ export default function App() {
     >
       {loadError && <div className="toast-error" role="alert">{loadError}</div>}
       <MasterPlace description={place} />
-      {content}
+      <div className="app-content">{content}</div>
       <AgentPanel launcher={false} skin={resizableMasterSkin} />
     </AgentPanelProvider>
   );

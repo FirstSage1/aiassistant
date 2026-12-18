@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ComponentProps,
@@ -13,13 +14,16 @@ import { oduvanchikSkin } from "@ykurilov/agent-chat-skin-oduvanchik";
  * Панель мастера с перетаскиваемой левой границей.
  * Ширина хранится в этом компоненте, а не в App: при перетаскивании
  * перерисовывается только панель, а не вся админская страница.
+ * Ширина панели сообщается странице через CSS-переменную: рабочая область
+ * слева сужается, чтобы панель ничего не перекрывала.
  */
 
 const STORAGE_KEY = "aiassistant.master-panel-width";
 const DEFAULT_WIDTH = 420;
 const MIN_WIDTH = 320;
 const MAX_WIDTH = 1200;
-const MIN_WORKSPACE = 220;
+const MIN_WORKSPACE = 720;
+const NARROW_SCREEN = 640;
 const HANDLE_WIDTH = 12;
 
 const BaseAgentPanel = oduvanchikSkin.AgentPanel;
@@ -53,6 +57,8 @@ function readStoredWidth(defaultWidth: number): number {
 
 function ResizableAgentPanel(props: BasePanelProps) {
   const [width, setWidth] = useState(() => readStoredWidth(props.width || DEFAULT_WIDTH));
+  const [viewport, setViewport] = useState(() => viewportWidth());
+  const narrow = viewport <= NARROW_SCREEN;
   const [dragging, setDragging] = useState(false);
   const draggingRef = useRef(false);
   const frameRef = useRef<number | null>(null);
@@ -86,12 +92,31 @@ function ResizableAgentPanel(props: BasePanelProps) {
     document.body.classList.remove("master-panel-resizing");
   }, [commitWidth]);
 
-  // Если окно сузили, панель не должна вылезти за экран.
+  // Если окно сузили, панель не должна вылезти за экран. Заодно следим,
+  // не пора ли перейти в полноэкранный режим на узком экране.
   useEffect(() => {
-    const handleResize = () => setWidth((current) => clampWidth(current));
+    const handleResize = () => {
+      setViewport(viewportWidth());
+      setWidth((current) => clampWidth(current));
+    };
     window.addEventListener("resize", handleResize);
     return () => window.removeEventListener("resize", handleResize);
   }, []);
+
+  // Страница слева получает отступ ровно в ширину открытой панели.
+  // Переменная на корне не перерисовывает React-дерево при перетаскивании.
+  const workspaceInset = props.open && !narrow ? width : 0;
+  const workspaceWidth = Math.max(0, viewport - workspaceInset);
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.style.setProperty("--master-panel-inset", `${workspaceInset}px`);
+    root.classList.toggle("master-workspace-le-900", workspaceWidth <= 900);
+    root.classList.toggle("master-workspace-le-720", workspaceWidth <= 720);
+    return () => {
+      root.style.removeProperty("--master-panel-inset");
+      root.classList.remove("master-workspace-le-900", "master-workspace-le-720");
+    };
+  }, [viewport, workspaceInset, workspaceWidth]);
 
   // Сохраняем ширину с небольшой задержкой, чтобы не писать в localStorage на каждый кадр.
   useEffect(() => {

@@ -2077,6 +2077,14 @@ body {
 
 /* --- Агент-мастер: перетаскиваемая граница панели ------------------------- */
 
+/* Рабочая область слева уступает открытой панели мастера ровно её ширину. */
+.app-content {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding-right: var(--master-panel-inset, 0px);
+}
+
 .master-panel-resizer {
   position: fixed;
   top: 0;
@@ -2149,4 +2157,66 @@ body.master-panel-resizing * {
   .master-panel-resizer {
     display: none;
   }
+}
+
+/* Рабочая зона сузилась из-за панели мастера — перестраиваем страницу так же,
+   как на узком окне. Правила смотрят на фактическую ширину рабочей зоны. */
+html.master-workspace-le-900 .app-content .booking-layout,
+html.master-workspace-le-900 .app-content .settings-columns {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+html.master-workspace-le-900 .app-content .day-row {
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+html.master-workspace-le-900 .app-content .portal-tabs {
+  padding: 8px 16px 0;
+}
+
+html.master-workspace-le-900 .app-content .tab-head {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
+
+html.master-workspace-le-900 .app-content .tab-head .btn {
+  align-self: flex-start;
+}
+
+html.master-workspace-le-900 .app-content .date-nav {
+  flex-wrap: wrap;
+}
+
+html.master-workspace-le-720 .app-content .admin-top {
+  flex-wrap: wrap;
+  padding: 12px 16px;
+}
+
+html.master-workspace-le-720 .app-content .admin-main {
+  padding: 24px 16px 64px;
+}
+
+html.master-workspace-le-720 .app-content .admin-hero h1 {
+  font-size: 25px;
+}
+
+html.master-workspace-le-720 .app-content .modal {
+  border-radius: 18px;
+}
+
+html.master-workspace-le-720 .app-content .modal-head,
+html.master-workspace-le-720 .app-content .modal-body {
+  padding-left: 18px;
+  padding-right: 18px;
+}
+
+html.master-workspace-le-720 .app-content .form-row,
+html.master-workspace-le-720 .app-content .form-row-equal {
+  grid-template-columns: 1fr;
+}
+
+html.master-workspace-le-720 .app-content .field-emoji {
+  width: 100%;
 }
